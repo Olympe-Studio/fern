@@ -321,3 +321,39 @@ describe('loadController', function (): void {
     expect(Autoloader::loadController($fqcn))->toBeFalse();
   });
 });
+
+describe('concurrent requests in development', function (): void {
+  it('leaves includes.php as it is when no underscore file changed', function (): void {
+    $this->autoloaderRoot = makeAutoloaderRoot();
+    $devProp = new ReflectionProperty(\Fern\Core\Fern::class, 'isDev');
+    $devProp->setValue(null, true);
+    writeFile($this->autoloaderRoot, 'App/_same.php', "<?php\n");
+
+    Autoloader::load();
+    $includes = $this->autoloaderRoot . '/includes.php';
+    touch($includes, time() - 100);
+    clearstatcache();
+    $before = [filemtime($includes), file_get_contents($includes)];
+    resetAutoloaderCache();
+    Autoloader::load();
+    clearstatcache();
+
+    expect([filemtime($includes), file_get_contents($includes)])->toBe($before);
+  });
+
+  it('never lets a request read a partly written includes.php', function (): void {
+    $this->autoloaderRoot = makeAutoloaderRoot();
+    $includes = $this->autoloaderRoot . '/includes.php';
+    $writer = proc_open([PHP_BINARY, __DIR__ . '/regenerate-includes.php', $this->autoloaderRoot], [], $pipes);
+    $partial = 0;
+
+    while (proc_get_status($writer)['running']) {
+      $contents = is_file($includes) ? file_get_contents($includes) : false;
+      $partial += $contents !== false && !str_ends_with($contents, "_last.php';" . PHP_EOL) ? 1 : 0;
+    }
+
+    proc_close($writer);
+
+    expect($partial)->toBe(0);
+  });
+});

@@ -8,6 +8,7 @@ use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\Types;
+use Fern\Core\Utils\Utils;
 use Fern\Core\Wordpress\Events;
 use Fern\Core\Wordpress\Filters;
 use ReflectionClass;
@@ -350,8 +351,7 @@ class ControllerResolver extends Singleton {
 
     $content = $this->buildCacheFileContent();
 
-    // Atomic write (same as Autoloader)
-    file_put_contents($this->cacheFilePath, $content);
+    Utils::writeAtomically($this->cacheFilePath, $content);
   }
 
   /**
