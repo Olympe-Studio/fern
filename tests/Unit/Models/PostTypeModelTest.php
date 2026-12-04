@@ -13,12 +13,30 @@ final class TestPageModel extends PostTypeModel {
   }
 }
 
+/**
+ * Page model that records the arguments its finders pass to query().
+ */
+final class RecordingPageModel extends PostTypeModel {
+  /** @var array<string, mixed> */
+  public static array $lastArgs = [];
+
+  public static function getPostType(): string {
+    return 'page';
+  }
+
+  public static function query(array $args = []): WP_Query {
+    self::$lastArgs = $args;
+
+    return parent::query($args);
+  }
+}
+
 beforeEach(function (): void {
-  \WP_Query::$mockPosts = [];
+  WP_Query::$mockPosts = [];
 });
 
 afterEach(function (): void {
-  \WP_Query::$mockPosts = [];
+  WP_Query::$mockPosts = [];
 });
 
 describe('getPostType', function (): void {
@@ -32,7 +50,7 @@ describe('query', function (): void {
     $query = TestPageModel::query(['posts_per_page' => 5]);
 
     expect($query)->toBeInstanceOf(WP_Query::class)
-      ->and($query->query_vars)->toBe(['posts_per_page' => 5, 'post_type' => 'page']);
+        ->and($query->query_vars)->toBe(['posts_per_page' => 5, 'post_type' => 'page']);
   });
 
   it('overrides a caller supplied post type with the bound one', function (): void {
@@ -42,13 +60,13 @@ describe('query', function (): void {
   });
 
   it('returns the mocked posts', function (): void {
-    \WP_Query::$mockPosts = [new WP_Post(['ID' => 1]), new WP_Post(['ID' => 2])];
+    WP_Query::$mockPosts = [new WP_Post(['ID' => 1]), new WP_Post(['ID' => 2])];
 
     $query = TestPageModel::query();
 
     expect($query->posts)->toHaveCount(2)
-      ->and($query->post_count)->toBe(2)
-      ->and($query->found_posts)->toBe(2);
+        ->and($query->post_count)->toBe(2)
+        ->and($query->found_posts)->toBe(2);
   });
 });
 
@@ -57,18 +75,18 @@ describe('getById', function (): void {
     $post = new WP_Post(['ID' => 7]);
 
     Functions\expect('get_post')
-      ->once()
-      ->with(7, OBJECT, 'raw')
-      ->andReturn($post);
+        ->once()
+        ->with(7, OBJECT, 'raw')
+        ->andReturn($post);
 
     expect(TestPageModel::getById(7))->toBe($post);
   });
 
   it('passes through a custom output and filter', function (): void {
     Functions\expect('get_post')
-      ->once()
-      ->with(7, ARRAY_A, 'display')
-      ->andReturn(['ID' => 7]);
+        ->once()
+        ->with(7, ARRAY_A, 'display')
+        ->andReturn(['ID' => 7]);
 
     expect(TestPageModel::getById(7, ARRAY_A, 'display'))->toBe(['ID' => 7]);
   });
@@ -83,18 +101,18 @@ describe('getById', function (): void {
 describe('create', function (): void {
   it('merges the post type ahead of the data and forwards to wp_insert_post', function (): void {
     Functions\expect('wp_insert_post')
-      ->once()
-      ->with(['post_type' => 'page', 'post_title' => 'Hello'], true)
-      ->andReturn(42);
+        ->once()
+        ->with(['post_type' => 'page', 'post_title' => 'Hello'], true)
+        ->andReturn(42);
 
     expect(TestPageModel::create(['post_title' => 'Hello']))->toBe(42);
   });
 
   it('lets the data override the default post type', function (): void {
     Functions\expect('wp_insert_post')
-      ->once()
-      ->with(['post_type' => 'custom'], true)
-      ->andReturn(1);
+        ->once()
+        ->with(['post_type' => 'custom'], true)
+        ->andReturn(1);
 
     TestPageModel::create(['post_type' => 'custom']);
   });
@@ -111,9 +129,9 @@ describe('create', function (): void {
 describe('update', function (): void {
   it('forwards the id and post type with wp_error and fire_after_hooks enabled', function (): void {
     Functions\expect('wp_update_post')
-      ->once()
-      ->with(['ID' => 5, 'post_type' => 'page', 'post_title' => 'Edited'], true, true)
-      ->andReturn(5);
+        ->once()
+        ->with(['ID' => 5, 'post_type' => 'page', 'post_title' => 'Edited'], true, true)
+        ->andReturn(5);
 
     expect(TestPageModel::update(5, ['post_title' => 'Edited']))->toBe(5);
   });
@@ -132,18 +150,18 @@ describe('delete', function (): void {
     $post = new WP_Post(['ID' => 3]);
 
     Functions\expect('wp_delete_post')
-      ->once()
-      ->with(3, true)
-      ->andReturn($post);
+        ->once()
+        ->with(3, true)
+        ->andReturn($post);
 
     expect(TestPageModel::delete(3, true))->toBe($post);
   });
 
   it('defaults force to false', function (): void {
     Functions\expect('wp_delete_post')
-      ->once()
-      ->with(3, false)
-      ->andReturn(false);
+        ->once()
+        ->with(3, false)
+        ->andReturn(false);
 
     expect(TestPageModel::delete(3))->toBeFalse();
   });
@@ -178,18 +196,18 @@ describe('exists', function (): void {
 describe('getStatusCounts', function (): void {
   it('returns a single status count cast to int', function (): void {
     Functions\expect('wp_count_posts')
-      ->once()
-      ->with('page')
-      ->andReturn((object) ['publish' => '12', 'draft' => 3]);
+        ->once()
+        ->with('page')
+        ->andReturn((object) ['publish' => '12', 'draft' => 3]);
 
     expect(TestPageModel::getStatusCounts('publish'))->toBe(12);
   });
 
   it('returns every status as an int map when status is any', function (): void {
     Functions\expect('wp_count_posts')
-      ->once()
-      ->with('page')
-      ->andReturn((object) ['publish' => '12', 'draft' => '3', 'trash' => 0]);
+        ->once()
+        ->with('page')
+        ->andReturn((object) ['publish' => '12', 'draft' => '3', 'trash' => 0]);
 
     expect(TestPageModel::getStatusCounts())->toBe([
       'publish' => 12,
@@ -221,7 +239,7 @@ describe('get_posts backed finders', function (): void {
     $result = TestPageModel::findByIds([7, 9]);
 
     expect($result)->toHaveCount(2)
-      ->and($result[0])->toBe($post);
+        ->and($result[0])->toBe($post);
   });
 
   it('latest returns the queried posts', function (): void {
@@ -252,5 +270,27 @@ describe('get_posts backed finders', function (): void {
     WP_Query::$mockPosts = [new WP_Post(['ID' => 6])];
 
     expect(TestPageModel::findByStatus('draft'))->toHaveCount(1);
+  });
+
+  it('findByIds returns no post for an empty id list instead of every post', function (): void {
+    WP_Query::$mockPosts = [new WP_Post(['ID' => 1])];
+
+    expect(TestPageModel::findByIds([]))->toBe([]);
+  });
+
+  it('returns every matching post, not only the first page', function (Closure $find): void {
+    $find();
+
+    expect(RecordingPageModel::$lastArgs['posts_per_page'] ?? null)->toBe(-1);
+  })->with([
+    'findByStatus' => [fn () => RecordingPageModel::findByStatus('publish')],
+    'findByDateRange' => [fn () => RecordingPageModel::findByDateRange('2026-01-01', '2026-12-31')],
+    'search' => [fn () => RecordingPageModel::search('fern')],
+  ]);
+
+  it('lets a search caller limit the results', function (): void {
+    RecordingPageModel::search('fern', ['posts_per_page' => 5]);
+
+    expect(RecordingPageModel::$lastArgs['posts_per_page'])->toBe(5);
   });
 });

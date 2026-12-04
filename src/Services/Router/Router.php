@@ -13,6 +13,7 @@ use Fern\Core\Errors\RouterException;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
+use Fern\Core\Services\Actions\Attributes\CacheHandler;
 use Fern\Core\Services\Controller\AttributesManager;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\Controller\ControllerResolver;
@@ -106,11 +107,13 @@ class Router extends Singleton {
     ControllerResolver::boot();
     $req = Request::getCurrent();
 
-    Filters::on(['template_include', 'admin_'], static function (): void {
+    Filters::on('template_include', static function (mixed $template): mixed {
       Context::boot();
 
       $router = Router::getInstance();
       $router->resolve();
+
+      return $template;
     }, 10, 1);
 
     if ($req->isAction()) {
@@ -136,7 +139,7 @@ class Router extends Singleton {
     /** @var class-string<Controller>|null $controller */
     $controller = is_user_logged_in() ? $this->resolveController('admin') : null;
 
-    if ($controller === null) {
+    if ($controller === null || !$this->canAccessAdminPage($controller)) {
       (new Reply(404, 'Not Found', 'text/plain'))->send();
 
       return;
@@ -167,12 +170,10 @@ class Router extends Singleton {
     $controller = $this->resolveController();
 
     if ($controller !== null) {
-      if ($req->isGet()) {
-        $this->handleGetRequest($controller);
-      }
-
       if ($req->isPost() && $req->isAction()) {
         $this->handleActionRequest($controller);
+      } else {
+        $this->handleGetRequest($controller);
       }
     } else {
       $this->didPass = true;
@@ -237,6 +238,19 @@ class Router extends Singleton {
   }
 
   /**
+   * Checks the current user holds the capability the admin page of a controller requires.
+   *
+   * @param class-string<Controller> $controller
+   */
+  private function canAccessAdminPage(string $controller): bool {
+    $instance = $controller::getInstance();
+    $config = method_exists($instance, 'configure') ? $instance->configure() : [];
+    $capability = is_array($config) ? ($config['capability'] ?? 'manage_options') : 'manage_options';
+
+    return current_user_can(Types::getSafeString($capability));
+  }
+
+  /**
    * Internal implementation of resolveController without caching
    * 
    * @param string|null $viewType The view type to resolve.
@@ -248,7 +262,7 @@ class Router extends Singleton {
       return $this->handleAdminController();
     }
 
-    $id = $this->request->getCurrentId();
+    $id = $this->request->isTerm() ? -1 : $this->request->getCurrentId();
 
     if ($id !== -1) {
       /**
@@ -401,7 +415,7 @@ class Router extends Singleton {
 
         if ($actionName !== null && $actionName !== '') {
           // Use the cached resolver to find controller with action
-          $controllerClass = $this->controllerResolver->findControllerWithAction($actionName);
+          $controllerClass = $this->controllerResolver->findControllerWithAction($actionName, 'admin');
           
           if ($controllerClass !== null) {
             return $controllerClass;
@@ -474,7 +488,7 @@ class Router extends Singleton {
         throw new ActionNotFoundException("Action {$name} not found.");
       }
 
-      $reply = $reflection->invoke($controller, $this->request, $action);
+      $reply = (new CacheHandler())->invoke($reflection, $controller, $this->request, $action);
 
       if ($reply instanceof Reply) {
         $reply->send();
@@ -598,7 +612,7 @@ class Router extends Singleton {
     return $request->isXMLRPC()
       || $request->isAutoSave()
       || $request->isSitemap()
-      || (is_null(\get_queried_object()) && !$request->isAction() && !$request->is404());
+      || (is_null(\get_queried_object()) && !$request->isAction() && !$this->should404());
   }
 
   /**

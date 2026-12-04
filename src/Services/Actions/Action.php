@@ -183,20 +183,15 @@ class Action {
    * @return array<string, mixed>
    */
   private function parseArgs(Request $req, array $body): array {
-    if (isset($body['args']) && $req->getContentType() !== 'form-data') {
-      /** @var array<string, mixed> $args */
-      $args = is_array($body['args']) ? $body['args'] : [];
+    /** @var array<string, mixed> $args */
+    $args = is_array($body['args'] ?? null) ? $body['args'] : [];
 
-      return $args;
+    if (str_contains($req->getContentType(), 'multipart/form-data')) {
+      unset($body['action'], $body['args']);
+
+      return $args + $body;
     }
 
-    if ($req->getContentType() === 'form-data') {
-      $shadowClone = $body;
-      unset($shadowClone['action']);
-
-      return $shadowClone;
-    }
-
-    return [];
+    return $args;
   }
 }

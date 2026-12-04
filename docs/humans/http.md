@@ -414,7 +414,7 @@ $country = $request->getCountryFrom();
 
 #### `set404(): never`
 
-Forces a 404 response and redirects.
+Answers the request with a 404 status, rendered in place by the `_404` controller. There is no redirect.
 
 ```php
 if (!$postExists) {

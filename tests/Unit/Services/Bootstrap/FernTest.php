@@ -58,6 +58,12 @@ function injectRouterStub(bool $didPass): void {
 }
 
 describe('getVersion', function (): void {
+  it('matches the version published in composer.json', function (): void {
+    $composer = json_decode((string) file_get_contents(dirname(__DIR__, 4) . '/composer.json'), true);
+
+    expect(Fern::VERSION)->toBe($composer['version']);
+  });
+
   it('returns the version constant', function (): void {
     expect(Fern::getVersion())->toBe(Fern::VERSION)
       ->toMatch('/^\d+\.\d+\.\d+/');

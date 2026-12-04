@@ -91,7 +91,7 @@ class File {
       $files[$index++] = new self(
           $key,
           Types::getSafeString($data['name']),
-          Types::getSafeString($data['full_path'] ?? ''),
+          '',
           Types::getSafeString($data['type'] ?? ''),
           Types::getSafeString($data['tmp_name'] ?? ''),
           Types::getSafeInt($data['error'] ?? 0),
@@ -129,7 +129,7 @@ class File {
   public function isFileExtensionAllowed() {
     $extensions = self::getNotAllowedFileExtensions();
 
-    return !in_array($this->fileExtension, array_map('strtolower', $extensions), true);
+    return !in_array(strtolower($this->fileExtension), array_map('strtolower', $extensions), true);
   }
 
   /**
@@ -251,11 +251,11 @@ class File {
 
     if ($path !== null) {
       $path = ltrim($path, '/\\');
-      $uploadsDir = wp_upload_dir()['basedir'];
-      $fullPath = realpath($uploadsDir . '/' . $path);
-      $uploadsRealPath = realpath($uploadsDir);
+      $uploadsRealPath = realpath(wp_upload_dir()['basedir']);
+      $fullPath = $uploadsRealPath === false ? false : realpath($uploadsRealPath . '/' . $path);
+      $climbs = in_array('..', explode('/', str_replace('\\', '/', $path)), true);
 
-      if ($fullPath === false || $uploadsRealPath === false || !str_starts_with($fullPath, $uploadsRealPath)) {
+      if ($uploadsRealPath === false || $climbs || ($fullPath !== false && !str_starts_with($fullPath . '/', $uploadsRealPath . '/'))) {
         throw new FileHandlingError('Invalid upload path. Path must be within the WordPress uploads directory.');
       }
     }
@@ -305,7 +305,7 @@ class File {
       $this->setUrl(Types::getSafeString($upload['url'] ?? ''));
     } finally {
       if ($path !== null) {
-        remove_filter('upload_dir', $uploadDirFilter);
+        remove_filter('upload_dir', $uploadDirFilter, 50);
       }
       remove_filter('upload_dir', [$this, 'validateUploadDir'], 20);
 
@@ -381,20 +381,17 @@ class File {
     $errors = [];
 
     $names = is_array($data['name'] ?? null) ? $data['name'] : [];
-    $fullPaths = is_array($data['full_path'] ?? null) ? $data['full_path'] : [];
     $types = is_array($data['type'] ?? null) ? $data['type'] : [];
     $tmpNames = is_array($data['tmp_name'] ?? null) ? $data['tmp_name'] : [];
     $errorCodes = is_array($data['error'] ?? null) ? $data['error'] : [];
     $sizes = is_array($data['size'] ?? null) ? $data['size'] : [];
 
-    $fileCount = count($names);
-
-    for ($i = 0; $i < $fileCount; $i++) {
+    foreach (array_keys($names) as $i) {
       try {
         $files[] = new self(
             $key . '_' . $i,
             Types::getSafeString($names[$i] ?? ''),
-            Types::getSafeString($fullPaths[$i] ?? ''),
+            '',
             Types::getSafeString($types[$i] ?? ''),
             Types::getSafeString($tmpNames[$i] ?? ''),
             Types::getSafeInt($errorCodes[$i] ?? 0),

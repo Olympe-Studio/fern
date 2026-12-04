@@ -25,6 +25,11 @@ use WC_Product_Variable;
  */
 trait WooCartActions {
   /**
+   * Most items one batchAddToCart() call adds
+   */
+  private const MAX_BATCH_ITEMS = 50;
+
+  /**
    * Get the ecommerce content
    */
   public function getEcommerceContent(Request $_): Reply {
@@ -104,7 +109,8 @@ trait WooCartActions {
    * Add multiple products to cart in batch
    *
    * Each refused item gets WooCommerce's reason in its result `message` and a stable
-   * `code`, as addToCart() replies them.
+   * `code`, as addToCart() replies them. Replies 400 `too_many_items` beyond MAX_BATCH_ITEMS items.
+   * Totals are calculated once, after the last item.
    *
    * @param Request $request Contains array of items with product_id, quantity, variation_id, variation
    * @return Reply Response with success status and batch operation results
@@ -120,8 +126,17 @@ trait WooCartActions {
       ]);
     }
 
+    if (count($items) > self::MAX_BATCH_ITEMS) {
+      return new Reply(400, [
+        'success' => false,
+        'code' => 'too_many_items',
+        'message' => 'At most ' . self::MAX_BATCH_ITEMS . ' items can be added at once',
+      ]);
+    }
+
     try {
       $results = $this->processBatchItems($items);
+      $this->calculateCartTotals();
       $successCount = count(array_filter($results, fn($item) => $item['success']));
       $totalCount = count($results);
 
@@ -143,9 +158,7 @@ trait WooCartActions {
    * Apply a coupon to the cart
    */
   public function applyCoupon(Request $request): Reply {
-    $action = $request->getAction();
-    $coupon = $action->get('coupon');
-
+    $coupon = wc_format_coupon_code(Types::getSafeString($request->getAction()->get('coupon')));
     $appliedCoupons = $this->getCart()->get_applied_coupons();
 
     if (is_array($appliedCoupons) && in_array($coupon, $appliedCoupons, true)) {
@@ -155,7 +168,9 @@ trait WooCartActions {
       ]);
     }
 
+    $noticeCount = count($this->errorNotices());
     $success = $this->getCart()->apply_coupon($coupon);
+    $this->dropErrorNoticesSince($noticeCount);
     $this->calculateCartTotals();
 
     if (!$success) {
@@ -167,7 +182,7 @@ trait WooCartActions {
 
     return new Reply(200, [
       'success' => true,
-      'message' => Woocommerce::getText('success.coupon_applied'),
+      'message' => Woocommerce::getText('cart.coupon_applied'),
       'cart' => $this->formatCartData(),
     ]);
   }
@@ -222,8 +237,7 @@ trait WooCartActions {
    * Remove a coupon from the cart
    */
   public function removeCoupon(Request $request): Reply {
-    $action = $request->getAction();
-    $coupon = $action->get('coupon');
+    $coupon = wc_format_coupon_code(Types::getSafeString($request->getAction()->get('coupon')));
     $removed = $this->getCart()->remove_coupon($coupon);
     $this->calculateCartTotals();
 
@@ -236,7 +250,7 @@ trait WooCartActions {
 
     return new Reply(200, [
       'success' => true,
-      'message' => Woocommerce::getText('success.coupon_removed'),
+      'message' => Woocommerce::getText('cart.coupon_removed'),
       'cart' => $this->formatCartData(),
     ]);
   }
@@ -281,82 +295,33 @@ trait WooCartActions {
 
   /**
    * Update cart item quantity and/or variation
+   *
+   * A new variation replaces the line in place, and WooCommerce refusing it keeps the old line.
+   * A key no longer in the cart replies `item_not_found` with the cart as it is.
    */
   public function updateCartItem(Request $request): Reply {
     $action = $request->getAction();
-    $cartItemKey = $action->get('cart_item_key');
-    $quantity = (int) ($action->get('quantity') ?? 0);
-    $variationId = (int) ($action->get('variation_id') ?? 0);
-    $productId = (int) $action->get('product_id');
-    $variation = $action->get('variation');
+    $cartItemKey = Types::getSafeString($action->get('cart_item_key'));
 
     try {
-      // Ensure the cart item exists before attempting any WooCommerce mutation to avoid PHP warnings
-      $cart = $this->getCart();
-      $existingCartItem = Types::getSafeWpValue($cart->get_cart_item($cartItemKey));
+      $existing = Types::getSafeWpValue($this->getCart()->get_cart_item($cartItemKey));
 
-      if ($existingCartItem === null) {
-        // Invalid key – reset the cart to avoid inconsistent state
-        $this->resetCart();
-
-        return new Reply(200, [
-          'success' => true,
-          'message' => 'Cart has been reset',
-          'cart' => $this->formatCartData(),
-        ]);
+      if (!is_array($existing)) {
+        return $this->missingCartItemReply();
       }
 
-      if ($variationId === 0 && empty($variation)) {
-        $this->updateCartItemQuantity($request);
-
-        return new Reply(200, [
-          'success' => true,
-          'message' => 'Cart item updated',
-          'cart_item_key' => $cartItemKey,
-          'cart' => $this->formatCartData(),
-        ]);
-      }
-
-      $oldIndex = array_search($cartItemKey, array_keys($cart->get_cart()), true);
-
-      // Preserve the position value from the existing item
-      $oldPosition = $existingCartItem['position'] ?? null;
-
-      $cart->remove_cart_item($cartItemKey);
-
-      $newKey = $cart->add_to_cart(
-        $productId,
-        $quantity,
-        $variationId,
-        $variation,
-      );
-
-      if ($newKey) {
-        // Restore the original position if it existed
-        if ($oldPosition !== null) {
-          $cart->cart_contents[$newKey]['position'] = $oldPosition;
-        } else {
-          // If no position existed, assign based on the old index
-          $cart->cart_contents[$newKey]['position'] = 0.001 + ($oldIndex * 0.001);
-        }
-      }
-
-      if ($newKey && $oldIndex !== false) {
-        $this->repositionCartItem($cart, $newKey, $oldIndex);
-      }
-
-      $this->calculateCartTotals();
-
-      if (!$newKey) {
-        throw new Exception('Failed to update cart item');
-      }
-
-      return new Reply(200, [
-        'success' => true,
-        'message' => 'Cart item updated',
-        'cart_item_key' => $newKey,
-        'cart' => $this->formatCartData(),
+      $line = $this->cartLineArgs([
+        'product_id' => $action->get('product_id') ?? $existing['product_id'] ?? 0,
+        'quantity' => $action->get('quantity') ?? $existing['quantity'] ?? 1,
+        'variation_id' => $action->get('variation_id'),
+        'variation' => $action->get('variation'),
       ]);
+
+      if ($line['variation_id'] === 0 && $line['variation'] === []) {
+        return $this->updateCartItemQuantity($request);
+      }
+
+      return $this->addOrReplaceCartLine($line, $cartItemKey);
     } catch (Exception $e) {
       return new Reply(400, [
         'success' => false,
@@ -370,10 +335,10 @@ trait WooCartActions {
    */
   public function updateCartItemQuantity(Request $request): Reply {
     $action = $request->getAction();
-    $cartItemKey = $action->get('cart_item_key');
-    $quantity = (int) ($action->get('quantity') ?? 0);
+    $cartItemKey = Types::getSafeString($action->get('cart_item_key'));
+    $quantity = $this->quantityArg($action->get('quantity') ?? 0);
 
-    if (!$cartItemKey || $quantity < 0) {
+    if ($cartItemKey === '' || $quantity === null || $quantity < 0) {
       return new Reply(400, [
         'success' => false,
         'message' => 'Invalid cart item key or quantity',
@@ -386,14 +351,7 @@ trait WooCartActions {
       $existingCartItem = Types::getSafeWpValue($cart->get_cart_item($cartItemKey));
 
       if ($existingCartItem === null) {
-        // Invalid key – reset the cart to avoid inconsistent state
-        $this->resetCart();
-
-        return new Reply(200, [
-          'success' => true,
-          'message' => 'Cart has been reset',
-          'cart' => $this->formatCartData(),
-        ]);
+        return $this->missingCartItemReply();
       }
 
       // Preserve original order by memorising the index before the update
@@ -497,13 +455,13 @@ trait WooCartActions {
 
       return [
         'items' => $this->formatCartItems($cart),
-        'subtotal' => Utils::formatPrice(Types::getSafeFloat($cart->get_subtotal())),
-        'total' => Utils::formatPrice(Types::getSafeFloat($cart->get_total(''))),
+        'subtotal' => Utils::formatAmount(Types::getSafeFloat($cart->get_subtotal())),
+        'total' => Utils::formatAmount(Types::getSafeFloat($cart->get_total(''))),
         'item_count' => Types::getSafeInt($cart->get_cart_contents_count()),
-        'tax_total' => Utils::formatPrice(Types::getSafeFloat($cart->get_total_tax())),
+        'tax_total' => Utils::formatAmount(Types::getSafeFloat($cart->get_total_tax())),
         'tax_total_numeric' => Types::getSafeFloat($cart->get_total_tax()),
         'needs_shipping' => (bool) $cart->needs_shipping(),
-        'shipping_total' => Utils::formatPrice(Types::getSafeFloat($cart->get_shipping_total())),
+        'shipping_total' => Utils::formatAmount(Types::getSafeFloat($cart->get_shipping_total())),
         'shipping_total_numeric' => Types::getSafeFloat($cart->get_shipping_total()),
         'meta_data' => Filters::apply('fern:woo:cart_meta_data', []),
       ];
@@ -557,14 +515,14 @@ trait WooCartActions {
           'price' => [
             'regular_price' => Utils::formatPrice(Types::getSafeFloat($regular_price)),
             'sale_price' => $product->get_sale_price() ? Utils::formatPrice($sale_price) : null,
-            'price' => Utils::formatPrice(Types::getSafeFloat($product->get_price())),
+            'price' => Utils::formatAmount(Types::getSafeFloat($product->get_price())),
             'sale_amount' => $sale_amount,
             'is_on_sale' => (bool) $product->is_on_sale(),
             'currency' => Types::getSafeString(get_woocommerce_currency()),
           ],
-          'subtotal' => Utils::formatPrice(Types::getSafeFloat($cart_item['line_subtotal'] ?? 0)),
-          'total' => Utils::formatPrice(Types::getSafeFloat($cart_item['line_total'] ?? 0)),
-          'true_total' => Utils::formatPrice(Types::getSafeFloat($cart_item['line_total'] ?? 0) + Types::getSafeFloat($cart_item['line_tax'] ?? 0)),
+          'subtotal' => Utils::formatAmount(Types::getSafeFloat($cart_item['line_subtotal'] ?? 0)),
+          'total' => Utils::formatAmount(Types::getSafeFloat($cart_item['line_total'] ?? 0)),
+          'true_total' => Utils::formatAmount(Types::getSafeFloat($cart_item['line_total'] ?? 0) + Types::getSafeFloat($cart_item['line_tax'] ?? 0)),
           'image' => $this->getProductImage($product),
           'meta_data' => Filters::apply('fern:woo:cart_item_meta_data', [], $product, $cart_item),
         ];
@@ -611,18 +569,19 @@ trait WooCartActions {
 
     return array_map(function ($variation) {
       try {
-        $regular_price = Types::getSafeFloat($variation['regular_price'] ?? 0);
-        $sale_price = Types::getSafeFloat($variation['sale_price'] ?? 0);
+        $regular_price = Types::getSafeFloat($variation['display_regular_price'] ?? 0);
+        $price = Types::getSafeFloat($variation['display_price'] ?? 0);
+        $isOnSale = $price < $regular_price;
 
         return [
           'id' => Types::getSafeInt($variation['variation_id'] ?? 0),
           'attributes' => $this->validateVariationData($variation['attributes'] ?? []),
           'price' => [
-            'regular_price' => Utils::formatPrice(Types::getSafeFloat($regular_price)),
-            'sale_price' => isset($variation['sale_price']) ? Utils::formatPrice($sale_price) : null,
-            'price' => Utils::formatPrice(Types::getSafeFloat($variation['display_price'] ?? 0)),
-            'sale_amount' => $this->calculateSaleAmount($regular_price, $sale_price),
-            'is_on_sale' => isset($variation['sale_price']) && $variation['sale_price'] !== $variation['regular_price'],
+            'regular_price' => Utils::formatPrice($regular_price),
+            'sale_price' => $isOnSale ? Utils::formatPrice($price) : null,
+            'price' => Utils::formatPrice($price),
+            'sale_amount' => $this->calculateSaleAmount($regular_price, $price, $isOnSale),
+            'is_on_sale' => $isOnSale,
           ],
           'min_quantity' => Types::getSafeInt($variation['min_qty'] ?? 1),
           'max_quantity' => Types::getSafeInt($variation['max_qty'] ?? -1),
@@ -684,13 +643,13 @@ trait WooCartActions {
   protected function getEmptyCartData(): array {
     return [
       'items' => [],
-      'subtotal' => Utils::formatPrice(0),
-      'total' => Utils::formatPrice(0),
+      'subtotal' => Utils::formatAmount(0),
+      'total' => Utils::formatAmount(0),
       'item_count' => 0,
-      'tax_total' => Utils::formatPrice(0),
+      'tax_total' => Utils::formatAmount(0),
       'tax_total_numeric' => 0,
       'needs_shipping' => false,
-      'shipping_total' => Utils::formatPrice(0),
+      'shipping_total' => Utils::formatAmount(0),
       'shipping_total_numeric' => 0,
     ];
   }
@@ -724,6 +683,22 @@ trait WooCartActions {
     }
 
     return Types::getSafeUrl(wp_get_attachment_image_url($image_id, 'thumbnail'));
+  }
+
+  /**
+   * Reply to a change of a line no longer in the cart, with the cart as it is
+   *
+   * A 200 so the client still applies the cart it carries.
+   */
+  private function missingCartItemReply(): Reply {
+    $this->calculateCartTotals();
+
+    return new Reply(200, [
+      'success' => false,
+      'code' => 'item_not_found',
+      'message' => 'Cart item not found',
+      'cart' => $this->formatCartData(),
+    ]);
   }
 
   /**
@@ -797,7 +772,8 @@ trait WooCartActions {
    * Process batch items for cart addition
    *
    * Positions are persisted once every line is in: WooCommerce writes the cart to the
-   * session while adding a line, before the line gets its position.
+   * session while adding a line, before the line gets its position. WooCommerce's own
+   * recalculation after each added line is unhooked for the batch: the caller calculates once.
    *
    * @param array<mixed> $items Array of items to add to cart
    *
@@ -807,9 +783,17 @@ trait WooCartActions {
     $cart = $this->getCart();
     $this->ensureCartPositions($cart);
     $results = [];
+    $recalculates = remove_action('woocommerce_add_to_cart', [$cart, 'calculate_totals'], 20);
 
-    foreach ($items as $index => $item) {
-      $results[] = ['index' => $index] + $this->tryBatchItem(is_array($item) ? $item : [], $cart);
+    try {
+      foreach ($items as $index => $item) {
+        $results[] = ['index' => $index] + $this->tryBatchItem(is_array($item) ? $item : [], $cart);
+      }
+    } finally {
+      if ($recalculates) {
+        add_action('woocommerce_add_to_cart', [$cart, 'calculate_totals'], 20, 0);
+        $cart->calculate_totals();
+      }
     }
 
     $this->ensureCartPositions($cart);
@@ -882,10 +866,17 @@ trait WooCartActions {
 
     return [
       'product_id' => Types::getSafeInt($args['product_id'] ?? 0),
-      'quantity' => Types::getSafeInt($args['quantity'] ?? 1),
+      'quantity' => $this->quantityArg($args['quantity'] ?? 1) ?? 0,
       'variation_id' => Types::getSafeInt($args['variation_id'] ?? 0),
       'variation' => is_array($variation) ? $variation : [],
     ];
+  }
+
+  /**
+   * A posted quantity as a whole number, null when it is not one
+   */
+  private function quantityArg(mixed $value): ?int {
+    return is_int($value) ? $value : filter_var($value, FILTER_VALIDATE_INT, FILTER_NULL_ON_FAILURE);
   }
 
   /**
@@ -982,14 +973,44 @@ trait WooCartActions {
   /**
    * Add a line through WooCommerce
    *
+   * Runs the add-to-cart validation of WooCommerce forms first. Posted attributes only go
+   * with a variation: WooCommerce stores those of any other product as they come.
+   *
    * @param CartLine $line
    *
    * @return string|null The cart item key, null when WooCommerce refused the line
    */
   private function addCartLine(WC_Cart $cart, array $line): ?string {
-    $key = $cart->add_to_cart($line['product_id'], $line['quantity'], $line['variation_id'], $line['variation']);
+    if ($line['quantity'] <= 0) {
+      return null;
+    }
+
+    $variation = $this->lineVariation($line);
+
+    if (!(bool) apply_filters('woocommerce_add_to_cart_validation', true, $line['product_id'], $line['quantity'], $line['variation_id'], $variation)) {
+      return null;
+    }
+
+    $key = $cart->add_to_cart($line['product_id'], $line['quantity'], $line['variation_id'], $variation);
 
     return is_string($key) && $key !== '' ? $key : null;
+  }
+
+  /**
+   * The posted attributes of a line, kept only when the line is a variation
+   *
+   * @param CartLine $line
+   *
+   * @return array<mixed>
+   */
+  private function lineVariation(array $line): array {
+    if ($line['variation'] === []) {
+      return [];
+    }
+
+    $product = Types::getSafeWpValue(wc_get_product($line['variation_id'] > 0 ? $line['variation_id'] : $line['product_id']));
+
+    return $product instanceof WC_Product && $product->is_type('variation') ? $line['variation'] : [];
   }
 
   /**

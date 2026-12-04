@@ -9,6 +9,10 @@ use Fern\Core\Services\Views\Engines\Remote;
  * JSON::encode to return false. The Fern\Core\Utils\json_encode pass-through
  * shim (tests/fern-utils-shims.php) honours the toggle set below.
  */
+beforeEach(function (): void {
+  Functions\when('wp_remote_retrieve_response_code')->justReturn(200);
+});
+
 afterEach(function (): void {
   unset($GLOBALS['__fern_force_json_encode_false']);
 });
@@ -25,17 +29,17 @@ function makeRemote(array $overrides = []): Remote {
 describe('construction / validation', function (): void {
   it('throws when the protocol is missing', function (): void {
     expect(fn (): Remote => new Remote(['host' => 'h', 'port' => 1]))
-      ->toThrow(InvalidArgumentException::class, 'Invalid configuration for remote rendering engine');
+        ->toThrow(InvalidArgumentException::class, 'Invalid configuration for remote rendering engine');
   });
 
   it('throws when the host is missing', function (): void {
     expect(fn (): Remote => new Remote(['protocol' => 'http', 'port' => 1]))
-      ->toThrow(InvalidArgumentException::class, 'Invalid configuration for remote rendering engine');
+        ->toThrow(InvalidArgumentException::class, 'Invalid configuration for remote rendering engine');
   });
 
   it('throws when the port is missing', function (): void {
     expect(fn (): Remote => new Remote(['protocol' => 'http', 'host' => 'h']))
-      ->toThrow(InvalidArgumentException::class, 'Invalid configuration for remote rendering engine');
+        ->toThrow(InvalidArgumentException::class, 'Invalid configuration for remote rendering engine');
   });
 
   it('boot is a no-op', function (): void {
@@ -50,19 +54,17 @@ describe('construction / validation', function (): void {
 describe('render success', function (): void {
   it('posts to the composed url and returns the response body', function (): void {
     Functions\expect('wp_remote_post')
-      ->once()
-      ->with('https://render.example.com:3000/home', Mockery::on(static function (array $args): bool {
-        return $args['body'] === '{"ctx":{"a":1}}'
-          && $args['timeout'] === 2.5
-          && $args['headers'] === ['Content-Type' => 'application/json']
-          && $args['sslverify'] === false;
-      }))
-      ->andReturn(['body' => '<html>ok</html>']);
+        ->once()
+        ->with('https://render.example.com:3000/home', Mockery::on(static fn (array $args): bool => $args['body'] === '{"ctx":{"a":1}}'
+            && $args['timeout'] === 2.5
+            && $args['headers'] === ['Content-Type' => 'application/json']
+            && $args['sslverify'] === false))
+        ->andReturn(['body' => '<html>ok</html>']);
 
     Functions\expect('wp_remote_retrieve_body')
-      ->once()
-      ->with(['body' => '<html>ok</html>'])
-      ->andReturn('<html>ok</html>');
+        ->once()
+        ->with(['body' => '<html>ok</html>'])
+        ->andReturn('<html>ok</html>');
 
     $engine = makeRemote();
 
@@ -71,11 +73,9 @@ describe('render success', function (): void {
 
   it('honours the sslverify config flag', function (): void {
     Functions\expect('wp_remote_post')
-      ->once()
-      ->with(Mockery::any(), Mockery::on(static function (array $args): bool {
-        return $args['sslverify'] === true;
-      }))
-      ->andReturn(['k' => 'v']);
+        ->once()
+        ->with(Mockery::any(), Mockery::on(static fn (array $args): bool => $args['sslverify'] === true))
+        ->andReturn(['k' => 'v']);
 
     Functions\when('wp_remote_retrieve_body')->justReturn('body');
 
@@ -86,19 +86,17 @@ describe('render success', function (): void {
 
   it('applies the timeout and headers filters', function (): void {
     Filters\expectApplied('fern:core:views:engines:remote_timeout')
-      ->once()
-      ->andReturn(7.0);
+        ->once()
+        ->andReturn(7.0);
 
     Filters\expectApplied('fern:core:views:engines:remote_headers')
-      ->once()
-      ->andReturn(['X-Custom' => 'yes']);
+        ->once()
+        ->andReturn(['X-Custom' => 'yes']);
 
     Functions\expect('wp_remote_post')
-      ->once()
-      ->with(Mockery::any(), Mockery::on(static function (array $args): bool {
-        return $args['timeout'] === 7.0 && $args['headers'] === ['X-Custom' => 'yes'];
-      }))
-      ->andReturn(['ok' => true]);
+        ->once()
+        ->with(Mockery::any(), Mockery::on(static fn (array $args): bool => $args['timeout'] === 7.0 && $args['headers'] === ['X-Custom' => 'yes']))
+        ->andReturn(['ok' => true]);
 
     Functions\when('wp_remote_retrieve_body')->justReturn('out');
 
@@ -109,15 +107,13 @@ describe('render success', function (): void {
 
   it('falls back to empty headers when the headers filter returns a non-array', function (): void {
     Filters\expectApplied('fern:core:views:engines:remote_headers')
-      ->once()
-      ->andReturn('not-an-array');
+        ->once()
+        ->andReturn('not-an-array');
 
     Functions\expect('wp_remote_post')
-      ->once()
-      ->with(Mockery::any(), Mockery::on(static function (array $args): bool {
-        return $args['headers'] === [];
-      }))
-      ->andReturn([]);
+        ->once()
+        ->with(Mockery::any(), Mockery::on(static fn (array $args): bool => $args['headers'] === []))
+        ->andReturn([]);
 
     Functions\when('wp_remote_retrieve_body')->justReturn('ok');
 
@@ -128,9 +124,9 @@ describe('render success', function (): void {
 
   it('delegates renderBlock to render', function (): void {
     Functions\expect('wp_remote_post')
-      ->once()
-      ->with('https://render.example.com:3000/my-block', Mockery::any())
-      ->andReturn(['x' => 1]);
+        ->once()
+        ->with('https://render.example.com:3000/my-block', Mockery::any())
+        ->andReturn(['x' => 1]);
 
     Functions\when('wp_remote_retrieve_body')->justReturn('block-out');
 
@@ -150,19 +146,61 @@ describe('render failure', function (): void {
     $engine = makeRemote();
 
     expect(fn (): string => $engine->render('home', ['x' => 1]))
-      ->toThrow(InvalidArgumentException::class, 'Failed to encode data to JSON');
+        ->toThrow(InvalidArgumentException::class, 'Failed to encode data to JSON');
   });
 
   it('throws when wp_remote_post returns a WP_Error', function (): void {
     Functions\expect('wp_remote_post')
-      ->once()
-      ->andReturn(new WP_Error('http_request_failed', 'connection refused'));
+        ->once()
+        ->andReturn(new WP_Error('http_request_failed', 'connection refused'));
 
     Functions\expect('wp_remote_retrieve_body')->never();
 
     $engine = makeRemote();
 
     expect(fn (): string => $engine->render('home', []))
-      ->toThrow(InvalidArgumentException::class, 'Failed to fetch template from remote server. Check that the URL is correct. WP Error: connection refused');
+        ->toThrow(InvalidArgumentException::class, 'Failed to fetch template from remote server. Check that the URL is correct. WP Error: connection refused');
+  });
+
+  it('throws instead of returning the body when the backend answers outside 2xx', function (int $status, string $body): void {
+    Functions\when('wp_remote_post')->justReturn(['response' => ['code' => $status], 'body' => $body]);
+    Functions\when('wp_remote_retrieve_response_code')->justReturn($status);
+    Functions\when('wp_remote_retrieve_body')->justReturn($body);
+
+    $engine = makeRemote();
+
+    expect(fn (): string => $engine->render('home', []))
+        ->toThrow(InvalidArgumentException::class, sprintf('Remote render of "home" failed with HTTP %d', $status));
+  })->with([
+    'refusal' => [403, 'fern:render-refused'],
+    'missing template' => [404, 'Not found'],
+    'server error' => [500, 'Internal server error'],
+    'bad gateway with an empty body' => [502, ''],
+  ]);
+
+  it('throws an InvalidArgumentException when the data cannot be represented in JSON', function (): void {
+    Functions\expect('wp_remote_post')->never();
+
+    $engine = makeRemote();
+
+    expect(fn (): string => $engine->render('home', ['price' => NAN]))
+        ->toThrow(InvalidArgumentException::class, 'Failed to encode data to JSON');
+  });
+});
+
+describe('render payload', function (): void {
+  it('substitutes a byte-cut UTF-8 string instead of failing the render', function (): void {
+    $sent = null;
+    Functions\when('wp_remote_post')->alias(function (string $url, array $args) use (&$sent): array {
+      $sent = $args['body'];
+
+      return ['response' => ['code' => 200], 'body' => 'ok'];
+    });
+    Functions\when('wp_remote_retrieve_body')->justReturn('ok');
+
+    $engine = makeRemote();
+
+    expect($engine->render('home', ['excerpt' => substr('crème', 0, 3)]))->toBe('ok')
+        ->and($sent)->toBe("{\"excerpt\":\"cr\u{FFFD}\"}");
   });
 });

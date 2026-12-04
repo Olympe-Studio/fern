@@ -21,6 +21,19 @@ class Utils {
       return null;
     }
 
+    return self::formatAmount($price);
+  }
+
+  /**
+   * Format an amount with currency but without HTML, zero included
+   *
+   * For totals, where zero is an amount; formatPrice() reads zero as no price.
+   *
+   * @param int|float|string|null $amount Amount to format, null and '' read as zero
+   */
+  public static function formatAmount(int|float|string|null $amount): string {
+    $price = $amount === null || $amount === '' ? 0 : $amount;
+
     if (!function_exists('WC')) {
       return (string) $price;
     }

@@ -52,13 +52,22 @@ describe('argument parsing', function (): void {
     expect($action->getRawArgs())->toBe([]);
   });
 
-  it('uses the body minus the action key for form-data requests', function (): void {
+  it('reads the fields of a multipart request as args', function (): void {
     $action = makeAction(
       ['action' => 'submit', 'name' => 'John', 'email' => 'j@x.test'],
-      'form-data',
+      'multipart/form-data; boundary=----fern',
     );
 
     expect($action->getRawArgs())->toBe(['name' => 'John', 'email' => 'j@x.test']);
+  });
+
+  it('keeps the args fields of a multipart request beside its other fields', function (): void {
+    $action = makeAction(
+      ['action' => 'registerForm', 'args' => ['data' => '{"origin":"contact"}'], '_nonce' => 'abc'],
+      'multipart/form-data; boundary=----fern',
+    );
+
+    expect($action->getRawArgs())->toBe(['data' => '{"origin":"contact"}', '_nonce' => 'abc']);
   });
 
   it('has no args when neither args nor form-data are present', function (): void {

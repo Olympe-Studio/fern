@@ -110,7 +110,7 @@ class Reply {
   }
 
   /**
-   * Redirect the request.
+   * Redirect the request, with the reply status when it is a 3xx and a 302 otherwise.
    *
    * @param string $to The new location (URL) to redirect the request to.
    *
@@ -122,7 +122,7 @@ class Reply {
     }
 
     $this->applyHeaders();
-    wp_safe_redirect($to, $this->status);
+    wp_safe_redirect($to, $this->status >= 300 && $this->status < 400 ? $this->status : 302);
     $this->terminate();
   }
 
@@ -390,7 +390,7 @@ class Reply {
       $this->body = $data;
     }
 
-    if ($this->body === '' && $this->contentType === 'application/json') {
+    if ($this->body === '' && $this->isJson()) {
       $this->body = [];
     }
 
@@ -404,14 +404,15 @@ class Reply {
     $this->applyHeaders();
 
     if (!headers_sent()) {
-      header('Content-Type: ' . $this->contentType . '; charset=' . Types::getSafeString(get_option('blog_charset')));
+      $charset = str_contains($this->contentType, 'charset=') ? '' : '; charset=' . Types::getSafeString(get_option('blog_charset'));
+      header('Content-Type: ' . $this->contentType . $charset);
       status_header($this->status);
     }
 
     $body = $this->getBody();
 
     // Handle JSON content
-    if ($this->contentType === 'application/json') {
+    if ($this->isJson()) {
       if (!is_array($body)) {
         throw new ReplyParsingError('You cannot send a reply marked as `application/json` with a non-array formatted body. Your body is of type: `' . gettype($body) . '`.');
       }
@@ -520,7 +521,7 @@ class Reply {
    * @return string|array<string, mixed>
    */
   protected function serializeBody(mixed $body): string|array {
-    if ($this->contentType === 'application/json') {
+    if ($this->isJson()) {
       if (is_array($body)) {
         /** @var array<string, mixed> $body */
         return $body;
@@ -540,6 +541,13 @@ class Reply {
     }
 
     return Types::getSafeString($body);
+  }
+
+  /**
+   * Checks if the content type is JSON: application/json or a +json type, with or without parameters.
+   */
+  private function isJson(): bool {
+    return preg_match('~^application/([\w.-]+\+)?json\s*(;|$)~i', $this->contentType) === 1;
   }
 
   /**

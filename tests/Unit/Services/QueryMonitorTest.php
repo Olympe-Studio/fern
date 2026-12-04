@@ -23,9 +23,9 @@ function injectCurrentRequest(bool $isAction): void {
 }
 
 describe('hook registration', function (): void {
-  it('wires the init guard at priority 5 and the reply hook at priority 1', function (): void {
+  it('wires the init guard at priority 5 and no reply hook', function (): void {
     Actions\expectAdded('init')->once()->with(Mockery::type('Closure'), 5, 0);
-    Actions\expectAdded('fern:core:reply:has_been_sent')->once()->with(Mockery::type('Closure'), 1, 0);
+    Actions\expectAdded('fern:core:reply:has_been_sent')->never();
 
     QueryMonitor::disable();
   });
@@ -35,7 +35,6 @@ describe('init guard behaviour', function (): void {
   it('does nothing for a non-action request', function (): void {
     $captured = null;
     Actions\expectAdded('init')->once()->with(Mockery::capture($captured), 5, 0);
-    Actions\expectAdded('fern:core:reply:has_been_sent')->once();
 
     QueryMonitor::disable();
     injectCurrentRequest(false);
@@ -48,49 +47,31 @@ describe('init guard behaviour', function (): void {
     expect($captured)->toBeInstanceOf(Closure::class);
   });
 
-  it('disables Query Monitor output and clears hooks for an action request', function (): void {
+  it('disables Query Monitor output for an action request and keeps shutdown hooks and output buffers', function (): void {
     $captured = null;
     Actions\expectAdded('init')->once()->with(Mockery::capture($captured), 5, 0);
-    Actions\expectAdded('fern:core:reply:has_been_sent')->once();
 
     QueryMonitor::disable();
     injectCurrentRequest(true);
 
-    Functions\expect('remove_all_actions')->once()->with('shutdown');
-    Functions\expect('remove_all_actions')->once()->with('wp_footer');
+    Functions\expect('remove_all_actions')->never();
+    Functions\expect('fastcgi_finish_request')->never();
 
     Filters\expectAdded('qm/process')->once();
     Filters\expectAdded('qm/dispatchers/html')->once();
     Filters\expectAdded('qm/dispatchers/ajax')->once();
 
-    $startLevel = ob_get_level();
     ob_start();
+    $level = ob_get_level();
 
     $captured();
 
-    $drainedLevel = ob_get_level();
+    $after = ob_get_level();
 
-    while (ob_get_level() < $startLevel) {
-      ob_start();
+    while (ob_get_level() >= $level) {
+      ob_end_clean();
     }
 
-    expect($drainedLevel)->toBe(0);
-  });
-});
-
-describe('reply-sent behaviour', function (): void {
-  it('removes shutdown actions and finishes the request when fastcgi is available', function (): void {
-    $captured = null;
-    Actions\expectAdded('init')->once();
-    Actions\expectAdded('fern:core:reply:has_been_sent')->once()->with(Mockery::capture($captured), 1, 0);
-
-    QueryMonitor::disable();
-
-    Functions\expect('remove_all_actions')->once()->with('shutdown');
-    Functions\expect('fastcgi_finish_request')->once();
-
-    $captured();
-
-    expect($captured)->toBeInstanceOf(Closure::class);
+    expect($after)->toBe($level);
   });
 });

@@ -341,6 +341,21 @@ describe('concurrent requests in development', function (): void {
     expect([filemtime($includes), file_get_contents($includes)])->toBe($before);
   });
 
+  it('reads the includes.php it rewrote when opcache never revalidates', function (): void {
+    $this->autoloaderRoot = makeAutoloaderRoot();
+
+    $process = proc_open(
+      [PHP_BINARY, '-d', 'opcache.enable=1', '-d', 'opcache.enable_cli=1', '-d', 'opcache.validate_timestamps=0', '-d', 'opcache.file_update_protection=0', __DIR__ . '/includes-opcache.php', $this->autoloaderRoot],
+      [1 => ['pipe', 'w']],
+      $pipes,
+    );
+    $output = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    proc_close($process);
+
+    expect($output)->toBe('fresh');
+  });
+
   it('never lets a request read a partly written includes.php', function (): void {
     $this->autoloaderRoot = makeAutoloaderRoot();
     $includes = $this->autoloaderRoot . '/includes.php';

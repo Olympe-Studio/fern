@@ -208,6 +208,18 @@ function calculableCartWith(array $contents): Mockery\MockInterface {
   return $cart;
 }
 
+/**
+ * Stubs wc_get_product() with a product that is a variation, as WooCommerce
+ * loads the variation_id of a variable product's line.
+ */
+function stubVariationProduct(): Mockery\MockInterface {
+  $variation = Mockery::mock('WC_Product');
+  $variation->shouldReceive('is_type')->andReturnUsing(static fn (string $type): bool => $type === 'variation');
+  Functions\when('wc_get_product')->justReturn($variation);
+
+  return $variation;
+}
+
 afterEach(function (): void {
   (new ReflectionProperty(\Fern\Core\Services\Woo\Woocommerce::class, 'config'))->setValue(null, []);
   WC_Discounts::$nextResult = true;
@@ -258,7 +270,10 @@ describe('validateVariationData', function (): void {
 });
 
 describe('getEmptyCartData', function (): void {
-  it('returns a zeroed cart structure', function (): void {
+  it('returns a zeroed cart structure, its amounts formatted as zero', function (): void {
+    Functions\when('WC')->justReturn(Mockery::mock('WooCommerce'));
+    priceFuncStubs();
+
     $data = invokeHost(cartHost(), 'getEmptyCartData');
 
     expect($data)
@@ -266,7 +281,7 @@ describe('getEmptyCartData', function (): void {
       ->and($data['items'])->toBe([])
       ->and($data['item_count'])->toBe(0)
       ->and($data['needs_shipping'])->toBeFalse()
-      ->and($data['subtotal'])->toBeNull();
+      ->and([$data['subtotal'], $data['total'], $data['tax_total'], $data['shipping_total']])->toBe(['$0.00', '$0.00', '$0.00', '$0.00']);
   });
 });
 
@@ -643,6 +658,94 @@ describe('addToCart', function (): void {
     expect($reply->toArray()['status'])->toBe(400)
       ->and($reply->getBody()['code'])->toBe('invalid_quantity');
   });
+
+  it('drops the attributes posted with a product that is not a variation', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('add_to_cart')->once()->with(42, 1, 0, [])->andReturn('newkey');
+    stubWcWithCart($cart);
+
+    $product = Mockery::mock('WC_Product');
+    $product->shouldReceive('is_type')->andReturn(false);
+    Functions\when('wc_get_product')->justReturn($product);
+
+    $reply = cartHost()->addToCart(wooMakeRequest([
+      'product_id' => 42,
+      'quantity' => 1,
+      'variation' => ['Remise commerciale' => '-50 %', '_reduced_stock' => '500'],
+    ]));
+
+    expect($reply->getBody()['success'])->toBeTrue();
+  });
+
+  it('passes the attributes posted with a variation on to WooCommerce', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('add_to_cart')->once()->with(42, 1, 7, ['attribute_pa_color' => 'red'])->andReturn('newkey');
+    stubWcWithCart($cart);
+
+    $variation = Mockery::mock('WC_Product');
+    $variation->shouldReceive('is_type')->with('variation')->andReturn(true);
+    Functions\when('wc_get_product')->justReturn($variation);
+
+    $reply = cartHost()->addToCart(wooMakeRequest([
+      'product_id' => 42,
+      'quantity' => 1,
+      'variation_id' => 7,
+      'variation' => ['attribute_pa_color' => 'red'],
+    ]));
+
+    expect($reply->getBody()['success'])->toBeTrue();
+  });
+
+  it('refuses a line the add-to-cart validation filter rejects, as WooCommerce forms do', function (): void {
+    $notices = [];
+    $cart = emptyCalculableCart();
+    $cart->shouldNotReceive('add_to_cart');
+    stubWcWithCart($cart);
+    stubWooNotices($notices);
+    Filters\expectApplied('woocommerce_add_to_cart_validation')
+      ->once()
+      ->with(true, 42, 1, 0, [])
+      ->andReturnUsing(static function () use (&$notices): bool {
+        $notices[] = ['notice' => 'This product is protected and cannot be purchased.', 'data' => []];
+
+        return false;
+      });
+
+    $product = Mockery::mock('WC_Product');
+    $product->shouldReceive('is_type')->andReturn(false);
+    $product->shouldReceive('is_purchasable')->andReturn(true);
+    $product->shouldReceive('is_in_stock')->andReturn(true);
+    $product->shouldReceive('get_stock_managed_by_id')->andReturn(42);
+    $product->shouldReceive('has_enough_stock')->andReturn(true);
+    $cart->shouldReceive('get_cart_item_quantities')->andReturn([]);
+    Functions\when('wc_get_product')->justReturn($product);
+
+    $reply = cartHost()->addToCart(wooMakeRequest(['product_id' => 42, 'quantity' => 1]));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody()['message'])->toBe('This product is protected and cannot be purchased.')
+      ->and($notices)->toBe([]);
+  });
+
+  it('refuses a quantity that is not a whole number instead of truncating it', function (mixed $quantity): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldNotReceive('add_to_cart');
+    stubWcWithCart($cart);
+
+    $product = Mockery::mock('WC_Product');
+    $product->shouldReceive('is_type')->andReturn(false);
+    Functions\when('wc_get_product')->justReturn($product);
+
+    $reply = cartHost()->addToCart(wooMakeRequest(['product_id' => 42, 'quantity' => $quantity]));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody()['code'])->toBe('invalid_quantity');
+  })->with([
+    'decimal' => [2.9],
+    'trailing text' => ['3abc'],
+    'beyond an integer' => [1e30],
+    'array' => [[3]],
+  ]);
 });
 
 describe('batchAddToCart', function (): void {
@@ -784,6 +887,60 @@ describe('batchAddToCart', function (): void {
 
     expect($reply->getBody()['results'][0]['message'])->toBe('Invalid product ID');
   });
+
+  it('refuses a batch of more than 50 items without touching the cart', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldNotReceive('add_to_cart');
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->batchAddToCart(wooMakeRequest(['items' => array_fill(0, 51, ['product_id' => 1, 'quantity' => 1])]));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody())->toBe([
+        'success' => false,
+        'code' => 'too_many_items',
+        'message' => 'At most 50 items can be added at once',
+      ]);
+  });
+
+  it('recalculates the totals once for the whole batch, before the shipping reads the line totals', function (): void {
+    priceFuncStubs();
+    $hooked = [];
+    $calls = [];
+    $cart = makeCart();
+    $cart->cart_contents = [];
+    $cart->shouldReceive('get_cart')->andReturnUsing(static fn (): array => $cart->cart_contents);
+    $cart->shouldReceive('add_to_cart')->twice()->andReturnUsing(static function (int $productId) use ($cart, &$hooked): string {
+      $hooked[] = has_action('woocommerce_add_to_cart', [$cart, 'calculate_totals']);
+      $cart->cart_contents['k' . $productId] = ['product_id' => $productId, 'quantity' => 1];
+
+      return 'k' . $productId;
+    });
+    foreach (['calculate_totals', 'calculate_shipping', 'calculate_fees'] as $method) {
+      $cart->shouldReceive($method)->andReturnUsing(static function () use (&$calls, $method): void {
+        $calls[] = $method;
+      });
+    }
+    $cart->shouldReceive('get_subtotal')->andReturn(0.0);
+    $cart->shouldReceive('get_total')->andReturn(0.0);
+    $cart->shouldReceive('get_cart_contents_count')->andReturn(2);
+    $cart->shouldReceive('get_total_tax')->andReturn(0.0);
+    $cart->shouldReceive('needs_shipping')->andReturn(false);
+    $cart->shouldReceive('get_shipping_total')->andReturn(0.0);
+    stubWcWithCart($cart);
+    add_action('woocommerce_add_to_cart', [$cart, 'calculate_totals'], 20, 0);
+
+    $product = Mockery::mock('WC_Product');
+    $product->shouldReceive('is_type')->andReturn(false);
+    Functions\when('wc_get_product')->justReturn($product);
+
+    $reply = cartHost()->batchAddToCart(wooMakeRequest(['items' => [['product_id' => 1], ['product_id' => 2]]]));
+
+    expect($reply->getBody()['message'])->toBe('All 2 items added to cart successfully')
+      ->and($hooked)->toBe([false, false])
+      ->and($calls)->toBe(['calculate_totals', 'calculate_shipping', 'calculate_fees', 'calculate_totals'])
+      ->and(has_action('woocommerce_add_to_cart', [$cart, 'calculate_totals']))->toBe(20);
+  });
 });
 
 describe('removeFromCart', function (): void {
@@ -836,16 +993,32 @@ describe('updateCartItemQuantity', function (): void {
       ->and($reply->getBody()['message'])->toBe('Invalid cart item key or quantity');
   });
 
-  it('resets the cart when the item key is unknown', function (): void {
+  it('keeps the cart and sends it back when the item key is no longer in it', function (): void {
     $cart = emptyCalculableCart();
-    $cart->shouldReceive('get_cart_item')->with('ghost')->andReturn(false);
-    $cart->shouldReceive('empty_cart');
+    $cart->shouldReceive('get_cart_item')->with('ghost')->andReturn([]);
+    $cart->shouldNotReceive('empty_cart');
     stubWcWithCart($cart);
 
     $reply = cartHost()->updateCartItemQuantity(wooMakeRequest(['cart_item_key' => 'ghost', 'quantity' => 2]));
+    $body = $reply->getBody();
 
-    expect($reply->getBody()['success'])->toBeTrue()
-      ->and($reply->getBody()['message'])->toBe('Cart has been reset');
+    expect($reply->toArray()['status'])->toBe(200)
+      ->and($body['success'])->toBeFalse()
+      ->and($body['code'])->toBe('item_not_found')
+      ->and($body['message'])->toBe('Cart item not found')
+      ->and($body['cart']['items'])->toBe([]);
+  });
+
+  it('refuses a quantity that is not a whole number instead of removing the line', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('get_cart_item')->with('abc')->andReturn(['position' => 1.0]);
+    $cart->shouldNotReceive('set_quantity');
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->updateCartItemQuantity(wooMakeRequest(['cart_item_key' => 'abc', 'quantity' => 'abc']));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody()['message'])->toBe('Invalid cart item key or quantity');
   });
 
   it('updates the quantity on success', function (): void {
@@ -903,22 +1076,25 @@ describe('updateCartItemQuantity', function (): void {
 });
 
 describe('updateCartItem', function (): void {
-  it('resets the cart when the item key is unknown', function (): void {
+  it('keeps the cart and sends it back when the item key is no longer in it', function (): void {
     $cart = emptyCalculableCart();
-    $cart->shouldReceive('get_cart_item')->with('ghost')->andReturn(false);
-    $cart->shouldReceive('empty_cart');
+    $cart->shouldReceive('get_cart_item')->with('ghost')->andReturn([]);
+    $cart->shouldNotReceive('empty_cart');
     stubWcWithCart($cart);
 
-    $reply = cartHost()->updateCartItem(wooMakeRequest(['cart_item_key' => 'ghost']));
+    $reply = cartHost()->updateCartItem(wooMakeRequest(['cart_item_key' => 'ghost', 'variation_id' => 7]));
+    $body = $reply->getBody();
 
-    expect($reply->getBody()['success'])->toBeTrue()
-      ->and($reply->getBody()['message'])->toBe('Cart has been reset');
+    expect($reply->toArray()['status'])->toBe(200)
+      ->and($body['success'])->toBeFalse()
+      ->and($body['code'])->toBe('item_not_found')
+      ->and($body['cart']['items'])->toBe([]);
   });
 
   it('delegates to a quantity-only update when no variation is supplied', function (): void {
     $cart = emptyCalculableCart();
     $cart->shouldReceive('get_cart_item')->with('abc')->andReturn(['position' => 1.0]);
-    $cart->shouldReceive('set_quantity')->andReturn(true);
+    $cart->shouldReceive('set_quantity')->with('abc', 2)->andReturn(true);
     stubWcWithCart($cart);
 
     $reply = cartHost()->updateCartItem(wooMakeRequest([
@@ -928,23 +1104,52 @@ describe('updateCartItem', function (): void {
     ]));
 
     expect($reply->getBody()['success'])->toBeTrue()
-      ->and($reply->getBody()['message'])->toBe('Cart item updated')
-      ->and($reply->getBody()['cart_item_key'])->toBe('abc');
+      ->and($reply->getBody()['message'])->toBe('Cart item quantity updated');
+  });
+
+  it('replies with the refusal of a negative quantity instead of a success', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('get_cart_item')->with('abc')->andReturn(['position' => 1.0]);
+    $cart->shouldNotReceive('set_quantity');
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->updateCartItem(wooMakeRequest(['cart_item_key' => 'abc', 'quantity' => -3]));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody()['success'])->toBeFalse();
+  });
+
+  it('ignores a variation that is not an array instead of storing it on the line', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('get_cart_item')->with('abc')->andReturn(['position' => 1.0]);
+    $cart->shouldReceive('set_quantity')->once()->with('abc', 2)->andReturn(true);
+    $cart->shouldNotReceive('add_to_cart');
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->updateCartItem(wooMakeRequest([
+      'cart_item_key' => 'abc',
+      'product_id' => 42,
+      'quantity' => 2,
+      'variation' => 'x',
+    ]));
+
+    expect($reply->getBody()['success'])->toBeTrue();
   });
 
   it('replaces the line when a variation is supplied', function (): void {
     $cart = emptyCalculableCart();
     $cart->shouldReceive('get_cart_item')->with('abc')->andReturn(['position' => 2.0]);
     $cart->shouldReceive('remove_cart_item')->with('abc');
-    $cart->shouldReceive('add_to_cart')->andReturn('newkey');
+    $cart->shouldReceive('add_to_cart')->once()->with(42, 1, 7, ['attribute_pa_color' => 'red'])->andReturn('newkey');
     stubWcWithCart($cart);
+    stubVariationProduct();
 
     $reply = cartHost()->updateCartItem(wooMakeRequest([
       'cart_item_key' => 'abc',
       'quantity' => 1,
       'variation_id' => 7,
       'product_id' => 42,
-      'variation' => ['pa_color' => 'red'],
+      'variation' => ['attribute_pa_color' => 'red'],
     ]));
     $body = $reply->getBody();
 
@@ -953,50 +1158,55 @@ describe('updateCartItem', function (): void {
       ->and($cart->cart_contents['newkey']['position'])->toBe(2.0);
   });
 
-  it('assigns an index-based position when the line had none', function (): void {
+  it('gives the new line the next position when the replaced line had none', function (): void {
     $cart = calculableCartWith(['abc' => ['quantity' => 1]]);
     $cart->shouldReceive('get_cart_item')->with('abc')->andReturn(['quantity' => 1]);
     $cart->shouldReceive('remove_cart_item')->with('abc');
     $cart->shouldReceive('add_to_cart')->andReturn('newkey');
     stubWcWithCart($cart);
+    stubVariationProduct();
 
     $reply = cartHost()->updateCartItem(wooMakeRequest([
       'cart_item_key' => 'abc',
       'quantity' => 1,
       'variation_id' => 7,
       'product_id' => 42,
-      'variation' => ['pa_color' => 'red'],
+      'variation' => ['attribute_pa_color' => 'red'],
     ]));
     $body = $reply->getBody();
 
     expect($body['success'])->toBeTrue()
       ->and($body['cart_item_key'])->toBe('newkey')
-      ->and($cart->cart_contents['newkey']['position'])->toBe(0.001);
+      ->and($cart->cart_contents['newkey']['position'])->toBe(1.0);
   });
 
-  it('replies 400 when the replacement add fails', function (): void {
+  it('restores the line when WooCommerce refuses the new variation', function (): void {
     $cart = calculableCartWith(['abc' => ['position' => 2.0]]);
     $cart->shouldReceive('get_cart_item')->with('abc')->andReturn(['position' => 2.0]);
     $cart->shouldReceive('remove_cart_item')->with('abc');
     $cart->shouldReceive('add_to_cart')->andReturn(false);
+    $cart->shouldReceive('restore_cart_item')->once()->with('abc')->andReturn(true);
     stubWcWithCart($cart);
+    stubVariationProduct()->shouldReceive('is_purchasable')->andReturn(false);
 
     $reply = cartHost()->updateCartItem(wooMakeRequest([
       'cart_item_key' => 'abc',
       'quantity' => 1,
       'variation_id' => 7,
       'product_id' => 42,
-      'variation' => ['pa_color' => 'red'],
+      'variation' => ['attribute_pa_color' => 'red'],
     ]));
 
-    expect($reply->getBody()['success'])->toBeFalse()
-      ->and($reply->getBody()['message'])->toBe('Failed to update cart item');
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody()['success'])->toBeFalse()
+      ->and($reply->getBody()['code'])->toBe('not_purchasable');
   });
 });
 
 describe('applyCoupon', function (): void {
   beforeEach(function (): void {
     Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $value);
+    Functions\when('wc_format_coupon_code')->alias(static fn (mixed $code): string => strtolower(trim((string) $code)));
   });
 
   it('applies a new coupon and recalculates totals', function (): void {
@@ -1010,6 +1220,17 @@ describe('applyCoupon', function (): void {
     expect($reply->getBody()['success'])->toBeTrue();
   });
 
+  it('replies with the coupon applied text', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('get_applied_coupons')->andReturn([]);
+    $cart->shouldReceive('apply_coupon')->andReturn(true);
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->applyCoupon(wooMakeRequest(['coupon' => 'save10']));
+
+    expect($reply->getBody()['message'])->toBe('Coupon code applied successfully.');
+  });
+
   it('rejects a coupon that is already applied without re-applying it', function (): void {
     $cart = emptyCalculableCart();
     $cart->shouldReceive('get_applied_coupons')->andReturn(['save10']);
@@ -1019,6 +1240,18 @@ describe('applyCoupon', function (): void {
 
     expect($reply->toArray()['status'])->toBe(400)
       ->and($reply->getBody()['success'])->toBeFalse();
+  });
+
+  it('reports an already applied coupon whatever its case or surrounding spaces', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('get_applied_coupons')->andReturn(['offre15']);
+    $cart->shouldNotReceive('apply_coupon');
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->applyCoupon(wooMakeRequest(['coupon' => ' OFFRE15 ']));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody()['message'])->toBe('Coupon code already applied.');
   });
 
   it('replies 400 when applying the coupon fails', function (): void {
@@ -1031,11 +1264,42 @@ describe('applyCoupon', function (): void {
 
     expect($reply->getBody()['success'])->toBeFalse();
   });
+
+  it('drops the error notices WooCommerce queued for a refused coupon', function (): void {
+    $notices = [['notice' => 'An older notice', 'data' => []]];
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('get_applied_coupons')->andReturn([]);
+    stubWcWithCart($cart);
+    stubWooNotices($notices);
+    $cart->shouldReceive('apply_coupon')->andReturnUsing(static function () use (&$notices): bool {
+      $notices[] = ['notice' => 'Coupon "nope" does not exist!', 'data' => []];
+
+      return false;
+    });
+
+    $reply = cartHost()->applyCoupon(wooMakeRequest(['coupon' => 'nope']));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($notices)->toBe([['notice' => 'An older notice', 'data' => []]]);
+  });
+
+  it('treats a coupon that is not a string as an empty code instead of failing', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('get_applied_coupons')->andReturn([]);
+    $cart->shouldReceive('apply_coupon')->once()->with('')->andReturn(false);
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->applyCoupon(wooMakeRequest(['coupon' => ['save10']]));
+
+    expect($reply->toArray()['status'])->toBe(400)
+      ->and($reply->getBody()['success'])->toBeFalse();
+  });
 });
 
 describe('removeCoupon', function (): void {
   beforeEach(function (): void {
     Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $value);
+    Functions\when('wc_format_coupon_code')->alias(static fn (mixed $code): string => strtolower(trim((string) $code)));
   });
 
   it('removes a coupon on success', function (): void {
@@ -1046,6 +1310,16 @@ describe('removeCoupon', function (): void {
     $reply = cartHost()->removeCoupon(wooMakeRequest(['coupon' => 'save10']));
 
     expect($reply->getBody()['success'])->toBeTrue();
+  });
+
+  it('removes the coupon whatever the case it is posted in, with the coupon removed text', function (): void {
+    $cart = emptyCalculableCart();
+    $cart->shouldReceive('remove_coupon')->once()->with('save10')->andReturn(true);
+    stubWcWithCart($cart);
+
+    $reply = cartHost()->removeCoupon(wooMakeRequest(['coupon' => ' SAVE10']));
+
+    expect($reply->getBody()['message'])->toBe('Coupon removed successfully.');
   });
 
   it('replies 400 when removal fails', function (): void {
@@ -1156,6 +1430,16 @@ describe('formatCartData', function (): void {
       ->and($result['shipping_total_numeric'])->toBe(10.0)
       ->and($result['subtotal'])->toBe('$50.00');
   });
+
+  it('formats zero totals as amounts, not null', function (): void {
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $value);
+    stubWcWithCart(emptyCalculableCart());
+
+    $result = invokeHost(cartHost(), 'formatCartData');
+
+    expect([$result['subtotal'], $result['total'], $result['tax_total'], $result['shipping_total']])
+      ->toBe(['$0.00', '$0.00', '$0.00', '$0.00']);
+  });
 });
 
 describe('formatCartItems', function (): void {
@@ -1215,6 +1499,43 @@ describe('formatCartItems', function (): void {
       ->and($items[0]['price']['sale_amount'])->toBe(20)
       ->and($items[0]['price']['is_on_sale'])->toBeTrue()
       ->and($items[0]['subtotal'])->toBe('$200.00');
+  });
+
+  it('formats zero line totals as amounts and keeps a missing sale price null', function (): void {
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $value);
+    Functions\when('get_woocommerce_currency')->justReturn('USD');
+    Functions\when('wc_get_product')->justReturn(null);
+    priceFuncStubs();
+
+    $product = Mockery::mock('WC_Product');
+    $product->shouldReceive('get_regular_price')->andReturn('0');
+    $product->shouldReceive('get_sale_price')->andReturn('');
+    $product->shouldReceive('is_on_sale')->andReturn(false);
+    $product->shouldReceive('get_id')->andReturn(42);
+    $product->shouldReceive('get_title')->andReturn('Free sample');
+    $product->shouldReceive('get_short_description')->andReturn('');
+    $product->shouldReceive('get_sku')->andReturn('FREE');
+    $product->shouldReceive('get_price')->andReturn('0');
+    $product->shouldReceive('get_image_id')->andReturn(0);
+
+    $cart = makeCart();
+    $cart->shouldReceive('get_cart')->andReturn([
+      'k1' => [
+        'data' => $product,
+        'product_id' => 42,
+        'quantity' => 1,
+        'line_subtotal' => 0.0,
+        'line_total' => 0.0,
+        'line_tax' => 0.0,
+      ],
+    ]);
+
+    $item = invokeHost(cartHost(), 'formatCartItems', $cart)[0];
+
+    expect([$item['price']['price'], $item['subtotal'], $item['total'], $item['true_total']])
+      ->toBe(['$0.00', '$0.00', '$0.00', '$0.00'])
+      ->and($item['price']['sale_price'])->toBeNull()
+      ->and($item['price']['sale_amount'])->toBeNull();
   });
 
   it('returns an empty list when get_cart is not an array', function (): void {
@@ -1318,8 +1639,9 @@ describe('formatAttributes', function (): void {
 });
 
 describe('formatVariations', function (): void {
-  it('formats available variations', function (): void {
+  it('reads the regular and sale prices of a variation from the display prices WooCommerce returns', function (): void {
     Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $value);
+    Functions\when('WC')->justReturn(Mockery::mock('WooCommerce'));
     priceFuncStubs();
 
     $parent = Mockery::mock('WC_Product_Variable');
@@ -1327,8 +1649,7 @@ describe('formatVariations', function (): void {
       [
         'variation_id' => 7,
         'attributes' => ['attribute_pa_color' => 'red'],
-        'regular_price' => 100.0,
-        'sale_price' => 80.0,
+        'display_regular_price' => 100.0,
         'display_price' => 80.0,
         'min_qty' => 1,
         'max_qty' => 5,
@@ -1341,9 +1662,35 @@ describe('formatVariations', function (): void {
 
     expect($result)->toHaveCount(1)
       ->and($result[0]['id'])->toBe(7)
-      ->and($result[0]['price']['is_on_sale'])->toBeTrue()
-      ->and($result[0]['price']['sale_amount'])->toBe(20)
+      ->and($result[0]['price'])->toMatchArray([
+        'regular_price' => '$100.00',
+        'sale_price' => '$80.00',
+        'price' => '$80.00',
+        'sale_amount' => 20,
+        'is_on_sale' => true,
+      ])
       ->and($result[0]['is_in_stock'])->toBeTrue();
+  });
+
+  it('reports a variation at its regular price as not on sale', function (): void {
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $value);
+    Functions\when('WC')->justReturn(Mockery::mock('WooCommerce'));
+    priceFuncStubs();
+
+    $parent = Mockery::mock('WC_Product_Variable');
+    $parent->shouldReceive('get_available_variations')->andReturn([
+      ['variation_id' => 7, 'display_regular_price' => 100.0, 'display_price' => 100.0],
+    ]);
+
+    $price = invokeHost(cartHost(), 'formatVariations', $parent)[0]['price'];
+
+    expect($price)->toMatchArray([
+      'regular_price' => '$100.00',
+      'sale_price' => null,
+      'price' => '$100.00',
+      'sale_amount' => null,
+      'is_on_sale' => false,
+    ]);
   });
 
   it('returns an empty array when no variations are available', function (): void {
@@ -1365,7 +1712,7 @@ describe('formatVariations', function (): void {
 
     $parent = Mockery::mock('WC_Product_Variable');
     $parent->shouldReceive('get_available_variations')->andReturn([
-      ['variation_id' => 7, 'regular_price' => 100.0, 'sale_price' => 80.0, 'display_price' => 80.0],
+      ['variation_id' => 7, 'display_regular_price' => 100.0, 'display_price' => 80.0],
     ]);
 
     expect(invokeHost(cartHost(), 'formatVariations', $parent))->toBe([null]);

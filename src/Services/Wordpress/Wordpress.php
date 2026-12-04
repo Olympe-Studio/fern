@@ -17,9 +17,10 @@ class Wordpress {
    */
   public static function boot(): void {
     $request = Request::getCurrent();
+    self::bootExcerpt();
+    self::bootUploadMimes();
+
     if (!wp_doing_ajax() && !wp_doing_cron() && $request->isGet()) {
-      self::bootExcerpt();
-      self::bootUploadMimes();
       self::bootDashboardWidgets();
       self::bootAdminMenuRemovals();
       self::bootAdminToolbarRemovals();

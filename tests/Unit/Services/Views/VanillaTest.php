@@ -4,9 +4,7 @@ use Brain\Monkey\Functions;
 use Fern\Core\Services\Views\Engines\Vanilla;
 
 beforeEach(function (): void {
-  Functions\when('trailingslashit')->alias(static function (string $string): string {
-    return rtrim($string, '/\\') . '/';
-  });
+  Functions\when('trailingslashit')->alias(static fn (string $string): string => rtrim($string, '/\\') . '/');
 
   $this->root = sys_get_temp_dir() . '/fern-vanilla-' . uniqid();
   $this->templatesDir = $this->root . '/templates';
@@ -22,12 +20,10 @@ beforeEach(function (): void {
     return $path;
   };
 
-  $this->makeEngine = function (): Vanilla {
-    return new Vanilla([
+  $this->makeEngine = fn (): Vanilla => new Vanilla([
       'path' => $this->templatesDir,
       'blocks_path' => $this->blocksDir,
     ]);
-  };
 });
 
 afterEach(function (): void {
@@ -67,7 +63,7 @@ describe('boot', function (): void {
     ]);
 
     expect(fn (): null => $engine->boot() ?? null)
-      ->toThrow(InvalidArgumentException::class, 'Invalid path. Must be a valid directory.');
+        ->toThrow(InvalidArgumentException::class, 'Invalid path. Must be a valid directory.');
   });
 });
 
@@ -96,6 +92,24 @@ describe('render', function (): void {
     expect($engine->render('greet', ['name' => 'Ada', 'count' => 3]))->toBe('Hi Ada (3)');
   });
 
+  it('hands data keys named path and data to the template instead of its own locals', function (): void {
+    ($this->writeTemplate)($this->templatesDir, 'card', '<?php echo $path . "|" . $data; ?>');
+
+    $engine = ($this->makeEngine)();
+
+    expect($engine->render('card', ['path' => '/fr/contact/', 'data' => 'Contact']))->toBe('/fr/contact/|Contact');
+  });
+
+  it('closes its output buffer when the template throws', function (): void {
+    ($this->writeTemplate)($this->templatesDir, 'broken', '<?php echo "partial"; throw new RuntimeException("boom"); ?>');
+
+    $engine = ($this->makeEngine)();
+    $level = ob_get_level();
+
+    expect(fn (): string => $engine->render('broken'))->toThrow(RuntimeException::class, 'boom')
+        ->and(ob_get_level())->toBe($level);
+  });
+
   it('renders a template that produces no output as an empty string', function (): void {
     ($this->writeTemplate)($this->templatesDir, 'silent', '<?php $unused = 1; ?>');
 
@@ -108,7 +122,7 @@ describe('render', function (): void {
     $engine = ($this->makeEngine)();
 
     expect(fn (): string => $engine->render('missing'))
-      ->toThrow(InvalidArgumentException::class, 'Template not found.');
+        ->toThrow(InvalidArgumentException::class, 'Template not found.');
   });
 });
 
@@ -133,6 +147,6 @@ describe('renderBlock', function (): void {
     $engine = ($this->makeEngine)();
 
     expect(fn (): string => $engine->renderBlock('nope'))
-      ->toThrow(InvalidArgumentException::class, 'Template not found.');
+        ->toThrow(InvalidArgumentException::class, 'Template not found.');
   });
 });

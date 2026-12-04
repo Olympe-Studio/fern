@@ -9,6 +9,8 @@ use Fern\Core\Utils\JSON;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Filters;
 use InvalidArgumentException;
+use JsonException;
+use WP_Error;
 
 /**
  * The Remote rendering engine
@@ -66,7 +68,12 @@ class Remote implements RenderingEngine {
    */
   public function render(string $template, array $data = []): string {
     $url = $this->url . '/' . $template;
-    $body = JSON::encode($data);
+
+    try {
+      $body = JSON::encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+    } catch (JsonException $e) {
+      throw new InvalidArgumentException('Failed to encode data to JSON: ' . $e->getMessage(), 0, $e);
+    }
 
     if ($body === false || $body === '') {
       throw new InvalidArgumentException('Failed to encode data to JSON');
@@ -85,13 +92,17 @@ class Remote implements RenderingEngine {
       'sslverify' => $this->sslverify,
     ]);
 
-    if ($response instanceof \WP_Error) {
+    if ($response instanceof WP_Error) {
       throw new InvalidArgumentException('Failed to fetch template from remote server. Check that the URL is correct. WP Error: ' . $response->get_error_message());
     }
 
-    $responseBody = wp_remote_retrieve_body($response);
+    $status = (int) wp_remote_retrieve_response_code($response);
 
-    return $responseBody;
+    if ($status < 200 || $status >= 300) {
+      throw new InvalidArgumentException(sprintf('Remote render of "%s" failed with HTTP %d', $template, $status));
+    }
+
+    return wp_remote_retrieve_body($response);
   }
 
   /**

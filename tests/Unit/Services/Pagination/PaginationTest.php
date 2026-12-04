@@ -119,14 +119,26 @@ describe('getPageUrl', function (): void {
     expect($pagination->getPageUrl(2))->toBe('https://x.test/blog/?paged=2');
   });
 
-  it('uses a query arg when permalinks are on but the base already has a query string', function (): void {
+  it('keeps pretty permalinks and moves the query string after the page segment', function (): void {
     $GLOBALS['wp_rewrite'] = new WP_Rewrite(true);
-    Functions\expect('add_query_arg')->once()->with('paged', 5, 'https://x.test/?s=hi')->andReturn('https://x.test/?s=hi&paged=5');
+    Functions\when('trailingslashit')->alias(fn (string $s): string => rtrim($s, '/') . '/');
+    Functions\when('user_trailingslashit')->alias(fn (string $s): string => $s . '/');
+    Functions\expect('add_query_arg')->never();
 
     $pagination = Pagination::get();
 
-    expect($pagination->getPageUrl(5, 'https://x.test/?s=hi'))->toBe('https://x.test/?s=hi&paged=5');
+    expect($pagination->getPageUrl(5, 'https://x.test/blog/?s=hi'))->toBe('https://x.test/blog/page/5/?s=hi');
   });
+
+  it('links page 1 to the listing itself, not to /page/1/', function (bool $permalinks): void {
+    $GLOBALS['wp_rewrite'] = new WP_Rewrite($permalinks);
+    Functions\when('get_pagenum_link')->justReturn('https://x.test/blog/');
+    Functions\when('trailingslashit')->alias(fn (string $s): string => rtrim($s, '/') . '/');
+    Functions\when('user_trailingslashit')->alias(fn (string $s): string => $s . '/');
+    Functions\when('add_query_arg')->alias(fn (string $key, int $page, string $base): string => "{$base}?{$key}={$page}");
+
+    expect(Pagination::get()->getPageUrl(1))->toBe('https://x.test/blog/');
+  })->with(['pretty permalinks' => true, 'plain permalinks' => false]);
 
   it('throws when the rewrite component is not initialized', function (): void {
     $GLOBALS['wp_rewrite'] = null;
@@ -154,7 +166,7 @@ describe('getPaginationLinks', function (): void {
     expect($links['current'])->toBe('https://x.test/?paged=3')
       ->and($links['previous'])->toBe('https://x.test/?paged=2')
       ->and($links['next'])->toBe('https://x.test/?paged=4')
-      ->and($links['first'])->toBe('https://x.test/?paged=1')
+      ->and($links['first'])->toBe('https://x.test/')
       ->and($links['last'])->toBe('https://x.test/?paged=5')
       ->and($links['pages'])->toHaveCount(5)
       ->and($links['pages'][2])->toBe([
@@ -257,6 +269,28 @@ describe('getSummary', function (): void {
 
     expect($pagination->getSummary(5))->toBe('Showing 1-5 of 20 results');
   });
+
+  it('shows every result at once when the query shows every post', function (): void {
+    $pagination = makePagination(new WP_Query(35, 1, ['posts_per_page' => -1]));
+    Functions\when('get_query_var')->justReturn(1);
+
+    expect($pagination->getSummary())->toBe('Showing 1-35 of 35 results');
+  });
+
+  it('falls back to the posts_per_page option when the query lacks one', function (): void {
+    $pagination = makePagination(new WP_Query(35, 4, []));
+    Functions\when('get_query_var')->justReturn(2);
+    Functions\when('get_option')->justReturn(10);
+
+    expect($pagination->getSummary())->toBe('Showing 11-20 of 35 results');
+  });
+
+  it('summarises the last page when the current page is past the end', function (): void {
+    $pagination = makePagination(new WP_Query(35, 4, ['posts_per_page' => 10]));
+    Functions\when('get_query_var')->justReturn(9);
+
+    expect($pagination->getSummary())->toBe('Showing 31-35 of 35 results');
+  });
 });
 
 describe('getPaginationData / getCurrentPagination', function (): void {
@@ -298,6 +332,18 @@ describe('getPaginationData / getCurrentPagination', function (): void {
     $data = $pagination->getPaginationData();
 
     expect($data['total'])->toBe(6);
+  });
+
+  it('counts a single page when the query shows every post', function (): void {
+    $pagination = makePagination(new WP_Query(35, 1, ['posts_per_page' => -1]));
+    Functions\when('get_query_var')->justReturn(1);
+    Functions\when('get_option')->justReturn(10);
+
+    $data = $pagination->getPaginationData();
+
+    expect($data['total'])->toBe(1)
+      ->and($data['has_next'])->toBeFalse()
+      ->and($data['links']['next'])->toBeNull();
   });
 
   it('honours an explicit totalPages override clamped to at least one', function (): void {

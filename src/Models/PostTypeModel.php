@@ -122,6 +122,10 @@ abstract class PostTypeModel {
    * @return array<int, WP_Post>
    */
   public static function findByIds(array $ids): array {
+    if ($ids === []) {
+      return [];
+    }
+
     $posts = static::query([
       'post__in' => $ids,
       'posts_per_page' => -1,
@@ -187,6 +191,7 @@ abstract class PostTypeModel {
           'inclusive' => true,
         ],
       ],
+      'posts_per_page' => -1,
     ])->get_posts();
   }
 
@@ -201,6 +206,7 @@ abstract class PostTypeModel {
   public static function search(string $search, array $extraArgs = []): array {
     return static::query([
       's' => $search,
+      'posts_per_page' => -1,
       ...$extraArgs,
     ])->get_posts();
   }
@@ -215,6 +221,7 @@ abstract class PostTypeModel {
   public static function findByStatus(string $status): array {
     return static::query([
       'post_status' => $status,
+      'posts_per_page' => -1,
     ])->get_posts();
   }
 

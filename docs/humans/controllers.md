@@ -546,7 +546,7 @@ public function getUserCategoryData(Request $request): Reply {
 |-----------|------|---------|-------------|
 | `ttl` | `int` | `3600` | Time to live in seconds |
 | `key` | `string\|null` | `null` | Custom cache key (auto-generated if null) |
-| `varyBy` | `array<string>` | `[]` | Parameters to vary cache by |
+| `varyBy` | `array<string>` | `[]` | Action args to vary the cache by. Empty: one cached reply per user. Set: one reply per combination of those args, shared by every user |
 
 ### Combining Attributes
 

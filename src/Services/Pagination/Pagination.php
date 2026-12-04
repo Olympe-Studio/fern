@@ -123,16 +123,15 @@ class Pagination extends Singleton {
     $currentPage = self::getCurrentPage();
     $query = $this->getQuery();
     $foundPosts = $query->found_posts;
-
-    // Get actual posts per page
-    $perPage = $postsPerPage ?? Types::getSafeInt($query->query_vars['posts_per_page'] ?? 0);
-    if ($perPage <= 0) {
-      $perPage = Types::getSafeInt(get_option('posts_per_page', 10));
-    }
+    $perPage = $this->perPage($postsPerPage);
 
     // Use explicit total pages if provided (for custom queries)
     if ($totalPages !== null) {
       $totalPages = max(1, $totalPages);
+    }
+    // A query showing every post has one page
+    else if ($perPage <= 0) {
+      $totalPages = 1;
     }
     // When custom postsPerPage is provided but no totalPages, calculate from posts per page
     else if ($postsPerPage !== null) {
@@ -249,6 +248,8 @@ class Pagination extends Singleton {
   /**
    * Generate page URL with query string preservation
    *
+   * Page 1 is the base itself. With pretty permalinks the query string follows the page segment.
+   *
    * @param int    $page  The page number
    * @param string $base  The base URL
    *
@@ -267,11 +268,18 @@ class Pagination extends Singleton {
       throw new RuntimeException('WordPress rewrite component not initialized');
     }
 
-    if ($wp_rewrite->using_permalinks() && !str_contains($base, '?')) {
-      return trailingslashit($base) . user_trailingslashit("{$wp_rewrite->pagination_base}/{$page}", 'paged');
+    if ($page <= 1) {
+      return $base;
     }
 
-    return add_query_arg(self::PAGE_QUERY_VAR, $page, $base);
+    if (!$wp_rewrite->using_permalinks()) {
+      return add_query_arg(self::PAGE_QUERY_VAR, $page, $base);
+    }
+
+    [$path, $queryString] = array_pad(explode('?', $base, 2), 2, '');
+    $url = trailingslashit($path) . user_trailingslashit("{$wp_rewrite->pagination_base}/{$page}", 'paged');
+
+    return $queryString !== '' ? "{$url}?{$queryString}" : $url;
   }
 
   /**
@@ -331,12 +339,12 @@ class Pagination extends Singleton {
    * @return string
    */
   public function getSummary(?int $postsPerPage = null): string {
-    $query = $this->getQuery();
-    $current = self::getCurrentPage();
-    $perPage = $postsPerPage ?? Types::getSafeInt($query->query_vars['posts_per_page'] ?? 0);
-    $total = $query->found_posts;
+    $total = $this->getQuery()->found_posts;
+    $perPage = $this->perPage($postsPerPage);
+    $perPage = $perPage > 0 ? $perPage : max(1, $total);
+    $current = min(self::getCurrentPage(), max(1, (int) ceil($total / $perPage)));
 
-    $from = (($current - 1) * $perPage) + 1;
+    $from = $total > 0 ? (($current - 1) * $perPage) + 1 : 0;
     $to = min($current * $perPage, $total);
 
     return sprintf(
@@ -354,5 +362,16 @@ class Pagination extends Singleton {
    */
   public static function get(): self {
     return self::getInstance();
+  }
+
+  /**
+   * Posts per page: the override, else the query's, else the site option
+   *
+   * Negative when the query shows every post on one page.
+   */
+  private function perPage(?int $postsPerPage): int {
+    $perPage = $postsPerPage ?? Types::getSafeInt($this->getQuery()->query_vars['posts_per_page'] ?? 0);
+
+    return $perPage === 0 ? Types::getSafeInt(get_option('posts_per_page', 10)) : $perPage;
   }
 }

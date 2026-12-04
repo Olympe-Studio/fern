@@ -384,6 +384,24 @@ describe('controller type detection', function (): void {
     expect($resolver->getControllerRegistry()[$class]['type'])->toBe('admin');
   });
 
+  it('detects an admin controller that inherits the AdminController trait from its parent', function (): void {
+    $this->resolverRoot = makeResolverRoot();
+    $unique = 'InheritedAdmin' . substr(md5(uniqid('', true)), 0, 8);
+    mkdir($this->resolverRoot . '/App/Base');
+    $base = $this->resolverRoot . '/App/Base/' . $unique . 'Base.php';
+    file_put_contents($base, "<?php declare(strict_types=1);\nnamespace App\\Base;\nabstract class {$unique}Base extends \\Fern\\Core\\Factory\\Singleton {\n  use \\Fern\\Core\\Services\\Controller\\AdminController;\n}\n");
+    require_once $base;
+    $source = "<?php declare(strict_types=1);\nnamespace App\\Controllers;\nuse Fern\\Core\\Services\\Controller\\Controller;\nuse Fern\\Core\\Services\\HTTP\\Reply;\nuse Fern\\Core\\Services\\HTTP\\Request;\nclass {$unique} extends \\App\\Base\\{$unique}Base implements Controller {\n  public static string \$handle = 'product';\n  public function configure(): array { return []; }\n  public function handle(Request \$request): Reply { return new Reply(200, ''); }\n}\n";
+    file_put_contents($this->resolverRoot . '/App/Controllers/' . $unique . '.php', $source);
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+
+    $resolver = makeResolver();
+
+    expect($resolver->resolve('admin', 'product'))->toBe('App\\Controllers\\' . $unique)
+      ->and($resolver->resolve('view', 'product'))->toBeNull();
+  });
+
   it('treats a plain controller with a normal handle as a view', function (): void {
     $this->resolverRoot = makeResolverRoot();
     $unique = 'Plain' . substr(md5(uniqid('', true)), 0, 8);
@@ -427,14 +445,13 @@ describe('resolution by handle and type', function (): void {
       ->toThrow(ControllerRegistration::class, 'No default controller registered');
   });
 
-  it('throws when no 404 controller is registered', function (): void {
+  it('has no 404 controller to offer when none is registered', function (): void {
     $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
 
     $resolver = makeResolver();
 
-    expect(fn (): mixed => $resolver->get404Controller())
-      ->toThrow(ControllerRegistration::class, 'No NotFound controller registered');
+    expect($resolver->get404Controller())->toBeNull();
   });
 });
 
@@ -460,6 +477,19 @@ describe('action lookups', function (): void {
     $resolver = makeResolver();
 
     expect($resolver->getControllerActions('App\\Controllers\\Nope'))->toBe([]);
+  });
+
+  it('finds only a controller of the requested type that owns a given action', function (): void {
+    $this->resolverRoot = makeResolverRoot();
+    $unique = 'Typed' . substr(md5(uniqid('', true)), 0, 8);
+    $class = writeControllerFile($this->resolverRoot, $unique . 'View', 'typed', ['saveTyped']);
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+
+    $resolver = makeResolver();
+
+    expect($resolver->findControllerWithAction('saveTyped', 'view'))->toBe($class)
+      ->and($resolver->findControllerWithAction('saveTyped', 'admin'))->toBeNull();
   });
 
   it('finds the controller that owns a given action', function (): void {
@@ -591,6 +621,82 @@ describe('cache freshness and loading', function (): void {
       'cache_file_exists',
       'cache_file_path',
     ])->and($stats['registry_size'])->toBe(1);
+  });
+});
+
+describe('cache dependencies', function (): void {
+  it('regenerates the routes cache in production when a controller file is added', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    $unique = 'Added' . substr(md5(uniqid('', true)), 0, 8);
+    writeControllerFile($this->resolverRoot, $unique . 'First', 'first-added');
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    makeResolver();
+
+    $added = writeControllerFile($this->resolverRoot, $unique . 'Second', 'second-added');
+    touch($this->resolverRoot . '/App/Controllers', time() + 60);
+    clearstatcache();
+
+    \Fern\Core\Factory\Singleton::flushInstances();
+    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    resetResolverStatics();
+
+    expect(ControllerResolver::getInstance()->resolve('view', 'second-added'))->toBe($added);
+  });
+
+  it('regenerates the routes cache when a trait of a controller changes', function (bool $isDev): void {
+    setResolverDev($isDev);
+    $this->resolverRoot = makeResolverRoot();
+    $unique = 'Traited' . substr(md5(uniqid('', true)), 0, 8);
+    mkdir($this->resolverRoot . '/App/Actions');
+    $trait = $this->resolverRoot . '/App/Actions/' . $unique . 'Actions.php';
+    file_put_contents($trait, "<?php declare(strict_types=1);\nnamespace App\\Actions;\ntrait {$unique}Actions {\n  public function sharedAction(): int { return 1; }\n}\n");
+    require_once $trait;
+    writeControllerFile($this->resolverRoot, $unique . 'View', 'traited', [], "  use \\App\\Actions\\{$unique}Actions;\n");
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    makeResolver();
+
+    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $resolverFile = (string) (new ReflectionClass(ControllerResolver::class))->getFileName();
+    touch($cacheFile, max(filemtime($resolverFile), time()) + 100);
+    touch($trait, time() + 60);
+    clearstatcache();
+
+    \Fern\Core\Factory\Singleton::flushInstances();
+    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    resetResolverStatics();
+
+    expect(ControllerResolver::getInstance()->getCacheStats()['registry_loaded'])->toBeFalse();
+  })->with(['production' => false, 'development' => true]);
+
+  it('reads the routes cache it rewrote on the next request when opcache never revalidates', function (): void {
+    $this->resolverRoot = makeResolverRoot();
+    $unique = 'Opcache' . substr(md5(uniqid('', true)), 0, 8);
+    writeControllerFile($this->resolverRoot, $unique . 'View', 'opcache');
+    $controller = $this->resolverRoot . '/App/Controllers/' . $unique . 'View.php';
+
+    $process = proc_open(
+      [PHP_BINARY, '-d', 'opcache.enable=1', '-d', 'opcache.enable_cli=1', '-d', 'opcache.validate_timestamps=0', '-d', 'opcache.file_update_protection=0', __DIR__ . '/routes-cache-requests.php', $this->resolverRoot, $controller],
+      [1 => ['pipe', 'w']],
+      $pipes,
+    );
+    $output = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    proc_close($process);
+
+    expect($output)->toBe('scan,scan,cache,cache');
+  });
+
+  it('watches framework files that exist', function (): void {
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+
+    $files = (new ReflectionMethod(ControllerResolver::class, 'frameworkFiles'))->invoke(makeResolver());
+
+    expect($files)->toContain(dirname(__DIR__, 3) . '/src/Fern.php')
+      ->and(array_filter($files, 'is_file'))->toBe($files);
   });
 });
 

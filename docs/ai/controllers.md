@@ -71,7 +71,7 @@ notes: Returns 403 if missing caps
 ## CacheReply
 sig: `#[CacheReply(int $ttl=3600, ?str $key=null, arr $varyBy=[])]`
 desc: Cache action response
-params: ttl:int:opt:seconds|key:str:opt:cache key|varyBy:arr:opt:params to vary by
+params: ttl:int:opt:seconds|key:str:opt:cache key|varyBy:arr:opt:action args to vary by (empty: one reply per user, set: shared by every user). Runs after nonce, capability and can_run checks
 ex: `#[CacheReply(ttl:1800,varyBy:['user_id'])]`
 
 # Combining

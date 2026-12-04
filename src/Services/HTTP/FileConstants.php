@@ -14,7 +14,6 @@ class FileConstants {
     'image/png',                  // .png
     'image/gif',                  // .gif
     'image/webp',                 // .webp
-    'image/svg+xml',              // .svg
     'image/bmp',                  // .bmp
     'image/tiff',                 // .tiff, .tif
     'image/avif',                 // .avif
@@ -94,5 +93,20 @@ class FileConstants {
     'ini',
     'jar',
     'swf',
+    'phtml',
+    'phar',
+    'pht',
+    'php3',
+    'php4',
+    'php5',
+    'php7',
+    'php8',
+    'phps',
+    'shtml',
+    'html',
+    'htm',
+    'xhtml',
+    'svg',
+    'svgz',
   ];
 }

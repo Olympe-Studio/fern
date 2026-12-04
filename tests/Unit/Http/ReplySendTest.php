@@ -1,5 +1,20 @@
 <?php declare(strict_types=1);
 
+namespace Fern\Core\Services\HTTP {
+  /*
+   * Records the header lines Reply emits, which headers_list() cannot report on
+   * the CLI, then hands them to the real header() unchanged.
+   */
+  if (!function_exists('Fern\\Core\\Services\\HTTP\\header')) {
+    function header(string $header, bool $replace = true, int $responseCode = 0): void {
+      $GLOBALS['__fern_sent_headers'][] = $header;
+      \header($header, $replace, $responseCode);
+    }
+  }
+}
+
+namespace {
+
 use Brain\Monkey\Functions;
 use Fern\Core\Errors\ReplyParsingError;
 use Fern\Core\Factory\Singleton;
@@ -122,6 +137,24 @@ describe('send', function (): void {
     ob_get_clean();
 
     expect($threw)->toBeTrue();
+  });
+
+  it('JSON-encodes an array body whose JSON content type carries parameters or a suffix', function (string $type): void {
+    bindRequest(false);
+
+    $result = captureSend(new TerminatingReply(200, ['ok' => true], $type));
+
+    expect($result['output'])->toBe('{"ok":true}');
+  })->with(['application/json; charset=utf-8', 'application/problem+json', 'application/vnd.api+json']);
+
+  it('does not repeat the charset the content type already carries', function (): void {
+    bindRequest(false);
+    $GLOBALS['__fern_sent_headers'] = [];
+
+    captureSend(new TerminatingReply(200, ['ok' => true], 'application/json; charset=utf-8'));
+
+    expect($GLOBALS['__fern_sent_headers'])->toContain('Content-Type: application/json; charset=utf-8')
+      ->and($GLOBALS['__fern_sent_headers'])->not->toContain('Content-Type: application/json; charset=utf-8; charset=UTF-8');
   });
 
   it('echoes the string body for a text/html reply', function (): void {
@@ -278,6 +311,26 @@ describe('redirect', function (): void {
     expect($terminated)->toBeTrue();
   });
 
+  it('redirects with a 302 when the reply keeps its default 200 status', function (): void {
+    bindRequest(false);
+    Functions\expect('wp_safe_redirect')->once()->with('/target', 302)->andReturn(true);
+
+    try {
+      (new TerminatingReply())->redirect('/target');
+    } catch (RuntimeException) {
+    }
+  });
+
+  it('keeps an explicit redirection status', function (): void {
+    bindRequest(false);
+    Functions\expect('wp_safe_redirect')->once()->with('/moved', 301)->andReturn(true);
+
+    try {
+      (new TerminatingReply(301))->redirect('/moved');
+    } catch (RuntimeException) {
+    }
+  });
+
   it('is a no-op when the reply is hijacked', function (): void {
     bindRequest(false);
     Functions\when('wp_safe_redirect')->justReturn(true);
@@ -295,3 +348,5 @@ describe('redirect', function (): void {
     expect($terminated)->toBeFalse();
   });
 });
+
+}

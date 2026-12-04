@@ -23,7 +23,7 @@ describe('createSchedule', function (): void {
     Scheduler::createSchedule($builtin);
 
     expect(true)->toBeTrue();
-  })->with(['hourly', 'twicedaily', 'daily']);
+  })->with(['hourly', 'twicedaily', 'daily', 'weekly']);
 
   it('registers a cron_schedules filter for a valid custom interval', function (): void {
     Filters\expectAdded('cron_schedules')->once()->with(Mockery::type('Closure'), 25, 1);
@@ -45,7 +45,7 @@ describe('createSchedule', function (): void {
     $schedules = $captured([]);
 
     expect($schedules)->toHaveKey('every_2_hours')
-      ->and($schedules['every_2_hours'])->toBe([
+        ->and($schedules['every_2_hours'])->toBe([
         'interval' => 7200,
         'display' => 'Every 2 hours',
       ]);
@@ -90,7 +90,7 @@ describe('createSchedule', function (): void {
     Filters\expectAdded('cron_schedules')->never();
 
     expect(fn () => Scheduler::createSchedule($bad))
-      ->toThrow(SchedulerParsingError::class);
+        ->toThrow(SchedulerParsingError::class);
   })->with([
     'no prefix' => ['5_minutes'],
     'unknown unit' => ['every_5_weeks'],
@@ -103,14 +103,14 @@ describe('createSchedule', function (): void {
     $huge = (string) PHP_INT_MAX;
 
     expect(fn () => Scheduler::createSchedule("every_{$huge}_days"))
-      ->toThrow(SchedulerParsingError::class, 'too large');
+        ->toThrow(SchedulerParsingError::class, 'too large');
   });
 
   it('throws when a pattern-valid string carries a below-one interval', function (): void {
     Filters\expectAdded('cron_schedules')->never();
 
     expect(fn () => Scheduler::createSchedule('every_0_hours'))
-      ->toThrow(SchedulerParsingError::class, 'greater than 0');
+        ->toThrow(SchedulerParsingError::class, 'greater than 0');
   });
 });
 
@@ -119,23 +119,24 @@ describe('schedule', function (): void {
     $callback = fn (): int => 1;
 
     Filters\expectAdded('cron_schedules')->once();
-    Functions\expect('wp_next_scheduled')->once()->with('my_task')->andReturn(false);
+    Functions\expect('wp_get_schedule')->once()->with('my_task', ['a'])->andReturn(false);
     Functions\expect('wp_schedule_event')->once()->with(1000, 'every_5_minutes', 'my_task', ['a']);
     Actions\expectAdded('my_task')->once()->with($callback, 10, 1);
 
     $task = Scheduler::schedule('my_task', 'every_5_minutes', $callback, ['a'], 1000);
 
     expect($task)->toBeInstanceOf(Task::class)
-      ->and($task->getName())->toBe('my_task')
-      ->and($task->getInterval())->toBe('every_5_minutes')
-      ->and($task->getCallback())->toBe($callback)
-      ->and($task->getArgs())->toBe(['a'])
-      ->and($task->getStartAt())->toBe(1000);
+        ->and($task->getName())->toBe('my_task')
+        ->and($task->getInterval())->toBe('every_5_minutes')
+        ->and($task->getCallback())->toBe($callback)
+        ->and($task->getArgs())->toBe(['a'])
+        ->and($task->getStartAt())->toBe(1000);
   });
 
   it('does not re-schedule when the event already exists', function (): void {
     Filters\expectAdded('cron_schedules')->once();
-    Functions\expect('wp_next_scheduled')->once()->with('existing')->andReturn(123456);
+    Functions\expect('wp_get_schedule')->once()->with('existing', [])->andReturn('every_5_minutes');
+    Functions\expect('wp_clear_scheduled_hook')->never();
     Functions\expect('wp_schedule_event')->never();
     Actions\expectAdded('existing')->once();
 
@@ -146,12 +147,12 @@ describe('schedule', function (): void {
 
   it('defaults startAt to the current time when -1 is passed', function (): void {
     Filters\expectAdded('cron_schedules')->once();
-    Functions\expect('wp_next_scheduled')->andReturn(false);
+    Functions\when('wp_get_schedule')->justReturn(false);
     Functions\expect('wp_schedule_event')->once()->with(
-      Mockery::on(fn ($ts): bool => is_int($ts) && abs($ts - time()) <= 2),
-      'every_5_minutes',
-      'now_task',
-      [],
+        Mockery::on(fn ($ts): bool => is_int($ts) && abs($ts - time()) <= 2),
+        'every_5_minutes',
+        'now_task',
+        [],
     );
     Actions\expectAdded('now_task')->once();
 
@@ -162,7 +163,7 @@ describe('schedule', function (): void {
 
   it('accepts the built-in recurrences without registering a custom schedule', function (): void {
     Filters\expectAdded('cron_schedules')->never();
-    Functions\expect('wp_next_scheduled')->andReturn(false);
+    Functions\when('wp_get_schedule')->justReturn(false);
     Functions\expect('wp_schedule_event')->once();
     Actions\expectAdded('hourly_task')->once();
 
@@ -171,35 +172,78 @@ describe('schedule', function (): void {
     expect($task->getInterval())->toBe('hourly');
   });
 
+  it('keeps one cron event for a task with args across requests', function (): void {
+    $cron = [];
+    $scheduled = 0;
+    Functions\when('wp_next_scheduled')->alias(function (string $hook, array $args = []) use (&$cron): int|false {
+      return isset($cron[$hook][serialize($args)]) ? 1000 : false;
+    });
+    Functions\when('wp_get_schedule')->alias(function (string $hook, array $args = []) use (&$cron): string|false {
+      return $cron[$hook][serialize($args)] ?? false;
+    });
+    Functions\when('wp_schedule_event')->alias(function (int $ts, string $recurrence, string $hook, array $args = []) use (&$cron, &$scheduled): bool {
+      $cron[$hook][serialize($args)] = $recurrence;
+      $scheduled++;
+
+      return true;
+    });
+
+    foreach (range(1, 3) as $request) {
+      Scheduler::schedule('acme:sync', 'daily', fn (string $region): int => 1, ['eu'], 1000);
+    }
+
+    expect($scheduled)->toBe(1);
+  });
+
+  it('reschedules a task whose interval changed in code', function (): void {
+    Filters\expectAdded('cron_schedules')->once();
+    Functions\when('wp_next_scheduled')->justReturn(1000);
+    Functions\when('wp_get_schedule')->justReturn('every_30_minutes');
+    Functions\expect('wp_clear_scheduled_hook')->once()->with('dispatch', []);
+    Functions\expect('wp_schedule_event')->once()->with(1000, 'every_5_minutes', 'dispatch', []);
+
+    Scheduler::schedule('dispatch', 'every_5_minutes', fn (): int => 1, [], 1000);
+  });
+
+  it('hands every scheduled arg to the handler', function (): void {
+    $callback = fn (string $region, int $batch): int => $batch;
+    Functions\when('wp_next_scheduled')->justReturn(false);
+    Functions\when('wp_get_schedule')->justReturn(false);
+    Functions\when('wp_schedule_event')->justReturn(true);
+    Actions\expectAdded('two_args')->once()->with($callback, 10, 2);
+
+    Scheduler::schedule('two_args', 'daily', $callback, ['eu', 50], 1000);
+  });
+
   it('throws on an empty task name', function (): void {
     Filters\expectAdded('cron_schedules')->once();
 
     expect(fn () => Scheduler::schedule('', 'every_5_minutes', fn (): int => 1))
-      ->toThrow(InvalidArgumentException::class, 'Task name cannot be empty');
+        ->toThrow(InvalidArgumentException::class, 'Task name cannot be empty');
   });
 
   it('propagates the parsing error for an invalid interval', function (): void {
     expect(fn () => Scheduler::schedule('t', 'bogus', fn (): int => 1))
-      ->toThrow(SchedulerParsingError::class);
+        ->toThrow(SchedulerParsingError::class);
   });
 });
 
 describe('task registry', function (): void {
   it('starts empty', function (): void {
     expect(Scheduler::getTasks())->toBe([])
-      ->and(Scheduler::getTask('anything'))->toBeNull();
+        ->and(Scheduler::getTask('anything'))->toBeNull();
   });
 
   it('records and retrieves a scheduled task', function (): void {
     Filters\expectAdded('cron_schedules')->once();
-    Functions\expect('wp_next_scheduled')->andReturn(false);
+    Functions\when('wp_get_schedule')->justReturn(false);
     Functions\expect('wp_schedule_event')->once();
     Actions\expectAdded('reg_task')->once();
 
     $task = Scheduler::schedule('reg_task', 'every_5_minutes', fn (): int => 1);
 
     expect(Scheduler::getTasks())->toBe(['reg_task' => $task])
-      ->and(Scheduler::getTask('reg_task'))->toBe($task);
+        ->and(Scheduler::getTask('reg_task'))->toBe($task);
   });
 });
 
@@ -215,11 +259,11 @@ describe('getSchedules', function (): void {
 describe('unschedule', function (): void {
   it('throws on an empty task name', function (): void {
     expect(fn () => Scheduler::unschedule(''))
-      ->toThrow(InvalidArgumentException::class, 'Task name must be a non-empty string');
+        ->toThrow(InvalidArgumentException::class, 'Task name must be a non-empty string');
   });
 
   it('returns false when no next run exists for the default timestamp', function (): void {
-    Functions\expect('wp_next_scheduled')->once()->with('ghost')->andReturn(false);
+    Functions\expect('wp_next_scheduled')->once()->with('ghost', [])->andReturn(false);
     Functions\expect('wp_unschedule_event')->never();
 
     expect(Scheduler::unschedule('ghost'))->toBeFalse();
@@ -229,12 +273,12 @@ describe('unschedule', function (): void {
     $property = new ReflectionProperty(Scheduler::class, 'tasks');
     $property->setValue(null, ['t' => new Task('t', 'every_5_minutes', fn (): int => 1)]);
 
-    Functions\expect('wp_next_scheduled')->once()->with('t')->andReturn(999);
-    Functions\expect('wp_unschedule_event')->once()->with(999, 't')->andReturn(true);
+    Functions\expect('wp_next_scheduled')->once()->with('t', [])->andReturn(999);
+    Functions\expect('wp_unschedule_event')->once()->with(999, 't', [])->andReturn(true);
     Functions\expect('remove_all_actions')->once()->with('t');
 
     expect(Scheduler::unschedule('t'))->toBeTrue()
-      ->and(Scheduler::getTask('t'))->toBeNull();
+        ->and(Scheduler::getTask('t'))->toBeNull();
   });
 
   it('uses an explicit timestamp and skips the wp_next_scheduled lookup', function (): void {
@@ -242,7 +286,7 @@ describe('unschedule', function (): void {
     $property->setValue(null, ['t' => new Task('t', 'every_5_minutes', fn (): int => 1)]);
 
     Functions\expect('wp_next_scheduled')->never();
-    Functions\expect('wp_unschedule_event')->once()->with(777, 't')->andReturn(true);
+    Functions\expect('wp_unschedule_event')->once()->with(777, 't', [])->andReturn(true);
     Functions\expect('remove_all_actions')->once()->with('t');
 
     expect(Scheduler::unschedule('t', 777))->toBeTrue();
@@ -253,11 +297,22 @@ describe('unschedule', function (): void {
     $property = new ReflectionProperty(Scheduler::class, 'tasks');
     $property->setValue(null, ['keep' => $task]);
 
-    Functions\expect('wp_next_scheduled')->once()->with('keep')->andReturn(555);
-    Functions\expect('wp_unschedule_event')->once()->with(555, 'keep')->andReturn(false);
+    Functions\expect('wp_next_scheduled')->once()->with('keep', [])->andReturn(555);
+    Functions\expect('wp_unschedule_event')->once()->with(555, 'keep', [])->andReturn(false);
     Functions\expect('remove_all_actions')->never();
 
     expect(Scheduler::unschedule('keep'))->toBeFalse()
-      ->and(Scheduler::getTask('keep'))->toBe($task);
+        ->and(Scheduler::getTask('keep'))->toBe($task);
+  });
+
+  it('unschedules a task scheduled with args', function (): void {
+    $property = new ReflectionProperty(Scheduler::class, 'tasks');
+    $property->setValue(null, ['sync' => new Task('sync', 'daily', fn (string $region): int => 1, ['eu'])]);
+
+    Functions\expect('wp_next_scheduled')->once()->with('sync', ['eu'])->andReturn(999);
+    Functions\expect('wp_unschedule_event')->once()->with(999, 'sync', ['eu'])->andReturn(true);
+    Functions\expect('remove_all_actions')->once()->with('sync');
+
+    expect(Scheduler::unschedule('sync'))->toBeTrue();
   });
 });

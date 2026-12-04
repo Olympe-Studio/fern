@@ -102,7 +102,7 @@ sig: `getTaxonomy(): str|null`
 ---
 ## set404
 sig: `set404(): never`
-desc: Force 404 and redirect
+desc: Force a 404 status, answered in place by the 404 controller (no redirect)
 ---
 
 # Reply

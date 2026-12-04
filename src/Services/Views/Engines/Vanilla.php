@@ -6,6 +6,7 @@ namespace Fern\Core\Services\Views\Engines;
 
 use Fern\Core\Services\Views\RenderingEngine;
 use InvalidArgumentException;
+use Throwable;
 
 class Vanilla implements RenderingEngine {
   /**
@@ -80,11 +81,26 @@ class Vanilla implements RenderingEngine {
 
     ob_start();
 
-    extract($data, EXTR_SKIP);
-    include $path;
+    try {
+      $this->includeTemplate($path, $data);
+    } catch (Throwable $e) {
+      ob_end_clean();
+
+      throw $e;
+    }
 
     $output = ob_get_clean();
 
     return $output === false ? '' : $output;
+  }
+
+  /**
+   * Include a template with the data as its variables, apart from the engine's own locals
+   *
+   * @param array<string, mixed> $__vars
+   */
+  private function includeTemplate(string $__file, array $__vars): void {
+    extract($__vars, EXTR_SKIP);
+    include $__file;
   }
 }

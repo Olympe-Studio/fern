@@ -68,27 +68,24 @@ if (!class_exists('WP_CLI')) {
  * the early-exit branches can be asserted instead of killing the test process.
  */
 class TerminatingControllerCommand extends FernControllerCommand {
+  public ?string $templates = null;
+
   protected function terminate(): never {
     throw new RuntimeException('terminated');
+  }
+
+  protected function templateDirectory(): string {
+    return $this->templates ?? parent::templateDirectory();
   }
 }
 
 /**
- * Points Fern's root at a throwaway directory laid out the way the command
- * expects: real templates under fern/src/CLI/templates and a writable
- * App/Controllers output dir. Returns the root path.
+ * Points Fern's root at a throwaway directory with a writable App/Controllers
+ * output dir and no fern checkout. Returns the root path.
  */
-function makeCliRoot(bool $withTemplates = true): string {
+function makeCliRoot(): string {
   $root = sys_get_temp_dir() . '/fern-cli-' . uniqid('', true);
   mkdir($root . '/App/Controllers', 0777, true);
-
-  if ($withTemplates) {
-    $templateDir = $root . '/fern/src/CLI/templates';
-    mkdir($templateDir, 0777, true);
-    $src = dirname(__DIR__, 3) . '/src/CLI/templates';
-    copy($src . '/Controller.php', $templateDir . '/Controller.php');
-    copy($src . '/LightController.php', $templateDir . '/LightController.php');
-  }
 
   Config::getInstance()->setConfig(['root' => $root]);
 
@@ -140,6 +137,16 @@ describe('argument validation', function (): void {
 });
 
 describe('create happy path', function (): void {
+  it('reads its templates from the package when the site root has no fern checkout', function (): void {
+    $this->cliRoot = makeCliRoot();
+    $command = new TerminatingControllerCommand();
+
+    $command->create(['Packaged', 'packaged'], []);
+
+    expect($this->cliRoot . '/App/Controllers/PackagedController.php')->toBeFile()
+      ->and(WP_CLI::$errors)->toBe([]);
+  });
+
   it('writes a controller file with namespace, class, view and handle substituted', function (): void {
     $this->cliRoot = makeCliRoot();
     $command = new FernControllerCommand();
@@ -238,8 +245,9 @@ describe('already exists guard', function (): void {
 
 describe('terminate branches', function (): void {
   it('errors and terminates when the template file is missing', function (): void {
-    $this->cliRoot = makeCliRoot(false);
+    $this->cliRoot = makeCliRoot();
     $command = new TerminatingControllerCommand();
+    $command->templates = $this->cliRoot . '/missing/';
 
     expect(fn (): mixed => $command->create(['Ghost', 'ghost'], []))
       ->toThrow(RuntimeException::class, 'terminated');
@@ -249,12 +257,13 @@ describe('terminate branches', function (): void {
   });
 
   it('errors and terminates when the template file is empty', function (): void {
-    $this->cliRoot = makeCliRoot(false);
-    $templateDir = $this->cliRoot . '/fern/src/CLI/templates';
+    $this->cliRoot = makeCliRoot();
+    $templateDir = $this->cliRoot . '/templates/';
     mkdir($templateDir, 0777, true);
-    file_put_contents($templateDir . '/Controller.php', '');
+    file_put_contents($templateDir . 'Controller.php', '');
 
     $command = new TerminatingControllerCommand();
+    $command->templates = $templateDir;
 
     expect(fn (): mixed => $command->create(['Empty', 'empty'], []))
       ->toThrow(RuntimeException::class, 'terminated');

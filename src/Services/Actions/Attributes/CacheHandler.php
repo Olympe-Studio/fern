@@ -5,13 +5,14 @@ declare(strict_types=1);
 namespace Fern\Core\Services\Actions\Attributes;
 
 use Fern\Core\Fern;
+use Fern\Core\Services\Actions\Action;
 use Fern\Core\Services\Controller\AttributesHandler;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\Cache;
 use Fern\Core\Utils\Types;
 use ReflectionAttribute;
-use Throwable;
+use ReflectionMethod;
 
 /**
  * Handler for Cache attribute
@@ -23,7 +24,9 @@ class CacheHandler implements AttributesHandler {
   private const CACHE_PREFIX = 'fern:action:cache:';
 
   /**
-   * Handle the Cache attribute
+   * Handle the Cache attribute.
+   *
+   * Validates nothing and runs nothing: the router applies the cache in invoke(), once every check has passed.
    *
    * @param ReflectionAttribute<object> $attribute  The attribute instance
    * @param object                      $controller The controller instance
@@ -38,70 +41,58 @@ class CacheHandler implements AttributesHandler {
       string $methodName,
       Request $request,
   ): bool|string {
-    $reflection = $attribute->newInstance();
-
-    if (!$reflection instanceof CacheReply) {
-      return true;
-    }
-
-    $ttl = $reflection->ttl;
-    $key = $reflection->key;
-    $varyBy = $reflection->varyBy;
-
-    $cacheKey = $this->generateCacheKey($key, $controller, $varyBy, $request);
-    $cachedResponse = Cache::get($cacheKey);
-
-    // Hijack the reply
-    if (is_array($cachedResponse) && !Fern::isDev()) {
-      /** @var array<string, mixed> $cachedResponse */
-      try {
-        $reply = Reply::fromArray($cachedResponse);
-        $reply->send();
-      } catch (Throwable $e) {
-        // If the cached response is not a valid reply, execute the action
-        $reply = (new \ReflectionMethod($controller, $methodName))->invoke($controller, $request);
-
-        if ($reply instanceof Reply) {
-          Cache::set($cacheKey, $reply->toArray(), true, $ttl);
-          $reply->send();
-        }
-      }
-
-      return true;
-    }
-
-    // Execute the action
-    $reply = (new \ReflectionMethod($controller, $methodName))->invoke($controller, $request);
-
-    if ($reply instanceof Reply) {
-      Cache::set($cacheKey, $reply->toArray(), true, $ttl);
-      $reply->send();
-    }
-
     return true;
   }
 
   /**
-   * Generate a cache key
+   * Invoke an action, replaying its cached reply when it carries a CacheReply attribute.
    *
-   * @param string|null   $key        The cache key
-   * @param object        $controller The controller instance
-   * @param array<string> $varyBy     The vary by parameters
-   * @param Request       $request    The current request
+   * @param ReflectionMethod $method     The action method
+   * @param object           $controller The controller instance
+   * @param Request          $request    The current request
+   * @param Action           $action     The current action
+   *
+   * @return mixed The action reply
    */
-  private function generateCacheKey(?string $key, object $controller, array $varyBy, Request $request): string {
-    $action = $request->getAction();
+  public function invoke(ReflectionMethod $method, object $controller, Request $request, Action $action): mixed {
+    $attribute = $method->getAttributes(CacheReply::class)[0] ?? null;
 
-    if (is_null($key)) {
-      $key = $controller::class . ':' . $action->getName();
+    if ($attribute === null) {
+      return $method->invoke($controller, $request, $action);
     }
 
-    $cacheKey = self::CACHE_PREFIX . $key;
+    $settings = $attribute->newInstance();
+    $cacheKey = $this->generateCacheKey($settings, $controller, $action);
+    $cached = Fern::isDev() ? null : Cache::get($cacheKey);
 
-    foreach ($varyBy as $param) {
+    if (is_array($cached) && is_int($cached['status'] ?? null)) {
+      /** @var array<string, mixed> $cached */
+      return Reply::fromArray($cached);
+    }
+
+    $reply = $method->invoke($controller, $request, $action);
+
+    if ($reply instanceof Reply) {
+      Cache::set($cacheKey, $reply->toArray(), true, $settings->ttl);
+    }
+
+    return $reply;
+  }
+
+  /**
+   * Generate a cache key, per user unless the attribute lists the action args the reply varies by.
+   *
+   * @param CacheReply $settings   The cache settings
+   * @param object     $controller The controller instance
+   * @param Action     $action     The current action
+   */
+  private function generateCacheKey(CacheReply $settings, object $controller, Action $action): string {
+    $cacheKey = self::CACHE_PREFIX . ($settings->key ?? $controller::class . ':' . $action->getName());
+
+    foreach ($settings->varyBy as $param) {
       $cacheKey .= ':' . Types::getSafeString($action->get($param));
     }
 
-    return $cacheKey;
+    return $settings->varyBy === [] ? $cacheKey . ':user:' . get_current_user_id() : $cacheKey;
   }
 }

@@ -43,9 +43,6 @@ use Fern\Core\Wordpress\Filters;
  *   enable_checkout_login_reminder: string,
  *   enable_signup_and_login_from_checkout: string,
  *   enable_myaccount_registration: string,
- *   admin_email: string,
- *   email_from_name: string,
- *   email_from_address: string,
  *   downloads_require_login: string,
  *   downloads_grant_access_after_payment: string,
  *   image_sizes: array{
@@ -173,11 +170,6 @@ class Woocommerce {
         'enable_checkout_login_reminder' => get_option('woocommerce_enable_checkout_login_reminder'),
         'enable_signup_and_login_from_checkout' => get_option('woocommerce_enable_signup_and_login_from_checkout'),
         'enable_myaccount_registration' => get_option('woocommerce_enable_myaccount_registration'),
-
-        // Email Settings
-        'admin_email' => get_option('admin_email'),
-        'email_from_name' => get_option('woocommerce_email_from_name'),
-        'email_from_address' => get_option('woocommerce_email_from_address'),
 
         // Digital Products
         'downloads_require_login' => get_option('woocommerce_downloads_require_login'),

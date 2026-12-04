@@ -81,10 +81,16 @@ describe('context formatting', function (): void {
     expect($line)->toBe('[2026-06-02 10:00:00 - INFO]: bare');
   });
 
-  it('swallows a JsonException raised by an unencodable context', function (): void {
+  it('keeps the entry and marks the context when it cannot be encoded', function (): void {
     Logger::info('bad ctx', ['value' => NAN]);
 
-    expect(readLog())->toBe('');
+    expect(readLog())->toContain('bad ctx Context: <unencodable: Inf and NaN cannot be JSON encoded>');
+  });
+
+  it('keeps the entry when a context string was cut inside a UTF-8 character', function (): void {
+    Logger::error('refused a conversion', ['body' => substr('crème', 0, 3)]);
+
+    expect(readLog())->toContain("refused a conversion Context: {\"body\":\"cr\u{FFFD}\"}");
   });
 });
 
@@ -107,7 +113,7 @@ describe('useLogger', function (): void {
     Logger::error('routed');
 
     expect(readLog('custom.log'))->toContain('[2026-06-02 10:00:00 - ERROR]: routed')
-      ->and(readLog('debug.log'))->toBe('');
+        ->and(readLog('debug.log'))->toBe('');
   });
 
   it('falls back to the default log file for null', function (): void {
@@ -134,9 +140,22 @@ describe('resolveLogFolder fallbacks', function (): void {
     $resolved = $method->invoke(null, false);
 
     expect($resolved)->toBe($root . '/logs')
-      ->and(is_dir($resolved))->toBeTrue();
+        ->and(is_dir($resolved))->toBeTrue();
 
     @rmdir($resolved);
     @rmdir($root);
+  });
+
+  it('logs next to a custom WP_DEBUG_LOG file instead of turning the file into a folder', function (): void {
+    $dir = sys_get_temp_dir() . '/fern-logger-custom-' . uniqid('', true);
+    mkdir($dir);
+
+    $method = new ReflectionMethod(Logger::class, 'resolveLogFolder');
+    $resolved = $method->invoke(null, $dir . '/wp-errors.log');
+
+    expect($resolved)->toBe($dir)
+        ->and(is_dir($dir . '/wp-errors.log'))->toBeFalse();
+
+    @rmdir($dir);
   });
 });

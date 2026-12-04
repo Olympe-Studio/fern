@@ -10,12 +10,13 @@ use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Wordpress\Filters;
 use WP_Block_Type;
 use WP_Block_Type_Registry;
-use Fern\Core\Services\Gutenberg\Blocks;
+use WP_Post;
 
 class Gutenberg extends Singleton {
   /**
    * @var array<string|int>
-   */ protected $showOnPostTypes;
+   */
+  protected $showOnPostTypes;
 
   /**
    * @var array<string|int, string>
@@ -75,16 +76,14 @@ class Gutenberg extends Singleton {
     global $post;
 
     if ($pt === 'page') {
-      if (!$post instanceof \WP_Post) {
+      if (!$post instanceof WP_Post) {
         return false;
       }
 
       $postId = $post->ID;
-      $pageIds = array_filter($this->showOnPostTypes, function ($value) {
-        return is_numeric($value) && (int) $value > 0;
-      });
+      $pageIds = array_filter($this->showOnPostTypes, fn ($value) => is_numeric($value) && (int) $value > 0);
 
-      return in_array((string)$postId, $pageIds, true);
+      return in_array((string) $postId, array_map('strval', $pageIds), true);
     }
 
     return in_array($pt, $this->showOnPostTypes, true);
