@@ -19,17 +19,17 @@ describe('construction and getters', function (): void {
     $task = new Task('report', 'every_5_minutes', $callback, ['x', 'y'], 4242);
 
     expect($task->getName())->toBe('report')
-      ->and($task->getInterval())->toBe('every_5_minutes')
-      ->and($task->getCallback())->toBe($callback)
-      ->and($task->getArgs())->toBe(['x', 'y'])
-      ->and($task->getStartAt())->toBe(4242);
+        ->and($task->getInterval())->toBe('every_5_minutes')
+        ->and($task->getCallback())->toBe($callback)
+        ->and($task->getArgs())->toBe(['x', 'y'])
+        ->and($task->getStartAt())->toBe(4242);
   });
 
   it('applies the default args and startAt', function (): void {
     $task = new Task('bare', 'hourly', 'strlen');
 
     expect($task->getArgs())->toBe([])
-      ->and($task->getStartAt())->toBe(-1);
+        ->and($task->getStartAt())->toBe(-1);
   });
 
   it('accepts a string callable as the callback', function (): void {
@@ -81,8 +81,8 @@ describe('runNow', function (): void {
     };
     $task = new Task('cleanup', 'hourly', $callback);
 
-    Functions\expect('wp_next_scheduled')->once()->with('cleanup')->andReturn(321);
-    Functions\expect('wp_unschedule_event')->once()->with(321, 'cleanup')->andReturn(true);
+    Functions\expect('wp_next_scheduled')->once()->with('cleanup', [])->andReturn(321);
+    Functions\expect('wp_unschedule_event')->once()->with(321, 'cleanup', [])->andReturn(true);
     Functions\expect('remove_all_actions')->once()->with('cleanup');
 
     $task->runNow(true);

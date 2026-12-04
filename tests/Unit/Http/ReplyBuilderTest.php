@@ -110,6 +110,12 @@ describe('serialization', function (): void {
     expect($reply->toArray()['body'])->toBe(['a' => 1]);
   });
 
+  it('keeps the array body of a reply whose JSON content type carries parameters or a suffix', function (string $type): void {
+    $reply = new Reply(200, ['a' => 1], $type);
+
+    expect($reply->toArray()['body'])->toBe(['a' => 1]);
+  })->with(['application/json; charset=utf-8', 'application/problem+json', 'application/ld+json']);
+
   it('serializes a non-array json body to an empty array', function (): void {
     $reply = new Reply(200, 'not-an-array', 'application/json');
 

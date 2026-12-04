@@ -7,7 +7,9 @@ namespace Fern\Core\Services\Controller;
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\HTTP\Request;
+use Fern\Core\Utils\Autoloader;
 use Fern\Core\Utils\Types;
+use Fern\Core\Utils\Utils;
 use Fern\Core\Wordpress\Events;
 use Fern\Core\Wordpress\Filters;
 use ReflectionClass;
@@ -79,6 +81,11 @@ class ControllerResolver extends Singleton {
    * @var bool Whether the registry has been loaded from cache file
    */
   private static bool $registryLoaded = false;
+
+  /**
+   * @var array<string, int> Files the scanned controllers are built from (classes, parents, traits) and the controller directories, with their mtimes
+   */
+  private array $dependencies = [];
 
   public function __construct() {
     parent::__construct();
@@ -152,12 +159,7 @@ class ControllerResolver extends Singleton {
     }
 
     // Use a more efficient approach: check only a few key files first
-    $criticalFiles = [
-      __FILE__, // ControllerResolver.php
-      Fern::getRoot() . '/src/fern/src/Fern.php',
-    ];
-
-    foreach ($criticalFiles as $file) {
+    foreach ($this->frameworkFiles() as $file) {
       if (file_exists($file) && filemtime($file) > $cacheTime) {
         return false; // Framework files changed
       }
@@ -181,10 +183,20 @@ class ControllerResolver extends Singleton {
   }
 
   /**
+   * Framework files whose change invalidates the routes cache in development.
+   *
+   * @return array<int, string>
+   */
+  private function frameworkFiles(): array {
+    return [__FILE__, dirname(__DIR__, 2) . '/Fern.php'];
+  }
+
+  /**
    * Scan and cache all controllers with their actions
    */
   private function scanAndCacheControllers(): void {
     self::$controllerRegistry = [];
+    $this->dependencies = [];
 
     // Scan controller files directly from filesystem
     $controllerDir = Fern::getRoot() . '/App/Controllers';
@@ -192,18 +204,40 @@ class ControllerResolver extends Singleton {
       return; // No controllers directory
     }
 
+    $this->dependencies[$controllerDir] = (int) filemtime($controllerDir);
     $iterator = new \RecursiveIteratorIterator(
-      new \RecursiveDirectoryIterator($controllerDir, \RecursiveDirectoryIterator::SKIP_DOTS)
+      new \RecursiveDirectoryIterator($controllerDir, \RecursiveDirectoryIterator::SKIP_DOTS),
+      \RecursiveIteratorIterator::SELF_FIRST,
     );
 
-    $fileCount = 0;
     foreach ($iterator as $file) {
       /** @var \SplFileInfo $file */
-      if ($file->isFile() && $file->getExtension() === 'php') {
+      if ($file->isDir()) {
+        $this->dependencies[$file->getPathname()] = (int) $file->getMTime();
+      } elseif ($file->getExtension() === 'php') {
         $this->processControllerFile($file->getPathname());
-        $fileCount++;
       }
     }
+  }
+
+  /**
+   * Source files a class is built from: its own file, its traits and its parents, recursively.
+   *
+   * @param ReflectionClass<object> $class
+   *
+   * @return array<string, int>
+   */
+  private function sourceFiles(ReflectionClass $class): array {
+    $fileName = $class->getFileName();
+    $files = $fileName === false ? [] : [$fileName => (int) filemtime($fileName)];
+
+    foreach ($class->getTraits() as $trait) {
+      $files += $this->sourceFiles($trait);
+    }
+
+    $parent = $class->getParentClass();
+
+    return $parent === false ? $files : $files + $this->sourceFiles($parent);
   }
 
   /**
@@ -269,6 +303,8 @@ class ControllerResolver extends Singleton {
     $filePath = $fileName === false ? '' : $fileName;
     $mtime = $filePath !== '' ? filemtime($filePath) : false;
     $fileMtime = $mtime === false ? 0 : $mtime;
+
+    $this->dependencies += $this->sourceFiles($reflection);
 
     // Store complete controller info in registry
     self::$controllerRegistry[$className] = [
@@ -350,8 +386,8 @@ class ControllerResolver extends Singleton {
 
     $content = $this->buildCacheFileContent();
 
-    // Atomic write (same as Autoloader)
-    file_put_contents($this->cacheFilePath, $content);
+    Utils::writeAtomically($this->cacheFilePath, $content);
+    Autoloader::forgetCompiled($this->cacheFilePath);
   }
 
   /**
@@ -362,6 +398,11 @@ class ControllerResolver extends Singleton {
     $version = Fern::getVersion();
     $controllerCount = count(self::$controllerRegistry);
     $time = time();
+    $dependencies = '';
+
+    foreach ($this->dependencies as $path => $mtime) {
+      $dependencies .= "\n            '" . addcslashes($path, "'\\") . "' => {$mtime},";
+    }
 
     // Start building the file content
     $content = <<<PHP
@@ -390,6 +431,8 @@ return [
         'timestamp' => {$time},
         'version' => '{$version}',
         'controller_count' => {$controllerCount},
+        'dependencies' => [{$dependencies}
+        ],
     ],
     'controllers' => [
 
@@ -472,7 +515,7 @@ PHP;
       /** @var array<string, ControllerRegistryEntry> $cachedControllers */
       $cachedControllers = $cached['controllers'];
 
-      if (!$this->cachedControllerFilesAreFresh($cachedControllers)) {
+      if (!$this->cachedControllerFilesAreFresh($cachedControllers) || !$this->dependenciesAreFresh($cached['metadata']['dependencies'] ?? [])) {
         return false;
       }
 
@@ -507,6 +550,25 @@ PHP;
       $mtime = file_exists($path) ? filemtime($path) : false;
 
       if ($mtime === false || $mtime !== Types::getSafeInt($info['file_mtime'])) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Checks the files and directories recorded at generation still have their recorded mtime.
+   */
+  private function dependenciesAreFresh(mixed $dependencies): bool {
+    if (!is_array($dependencies)) {
+      return false;
+    }
+
+    foreach ($dependencies as $path => $mtime) {
+      $path = (string) $path;
+
+      if (!file_exists($path) || filemtime($path) !== $mtime) {
         return false;
       }
     }
@@ -609,10 +671,13 @@ PHP;
 
   /**
    * Find controller that has a specific action
+   *
+   * @param string      $actionName The action to look for
+   * @param string|null $type       Only consider controllers of this type (view, admin…), any type when null
    */
-  public function findControllerWithAction(string $actionName): ?string {
+  public function findControllerWithAction(string $actionName, ?string $type = null): ?string {
     foreach (self::$controllerRegistry as $controllerClass => $info) {
-      if (in_array($actionName, $info['actions'], true)) {
+      if (($type === null || $info['type'] === $type) && in_array($actionName, $info['actions'], true)) {
         return $controllerClass;
       }
     }
@@ -791,7 +856,7 @@ PHP;
     $notFound = $this->controllers[self::TYPE_404];
 
     if ($notFound === null) {
-      throw new ControllerRegistration('No NotFound controller registered. Please register a 404 controller in  /App/Controller with handle set to `_404`.');
+      return null;
     }
 
     // Optimize controller loading: only check class existence in development
@@ -928,8 +993,7 @@ PHP;
     } elseif ($handleValue === '_404') {
       $type = self::TYPE_404;
     } else {
-      $traits = $reflection->getTraitNames();
-      $type = in_array('Fern\Core\Services\Controller\AdminController', $traits, true)
+      $type = $reflection->hasMethod('__isAdminController')
         ? self::TYPE_ADMIN
         : self::TYPE_VIEW;
     }

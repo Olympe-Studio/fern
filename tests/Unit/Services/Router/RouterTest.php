@@ -7,6 +7,7 @@ use Fern\Core\Errors\RouterException;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Services\Actions\Action;
+use Fern\Core\Services\Controller\AttributesManager;
 use Fern\Core\Services\Controller\ControllerResolver;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
@@ -309,7 +310,7 @@ final class RouterStubResolver extends ControllerResolver {
     return $this->resolvedController;
   }
 
-  public function findControllerWithAction(string $actionName): ?string {
+  public function findControllerWithAction(string $actionName, ?string $type = null): ?string {
     return null;
   }
 
@@ -408,7 +409,7 @@ beforeEach(function (): void {
 });
 
 describe('boot', function (): void {
-  it('boots the resolver and hooks template_include, admin_ and admin_menu', function (): void {
+  it('boots the resolver and hooks template_include and admin_menu only', function (): void {
     $this->routerRoot = makeRouterRoot();
     bindRouterRequest(new RouterFakeRequest());
 
@@ -426,7 +427,7 @@ describe('boot', function (): void {
     Router::boot();
 
     expect($filters)->toContain('template_include')
-      ->and($filters)->toContain('admin_')
+      ->and($filters)->not->toContain('admin_')
       ->and($actions)->toContain('admin_menu')
       ->and($filters)->not->toContain('admin_init');
   });
@@ -586,6 +587,19 @@ describe('shouldStop branches', function (): void {
 });
 
 describe('should404 branches', function (): void {
+  it('answers 404 to a disabled date archive that has no queried object', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'DateArchiveNotFound', '_404');
+
+    Functions\when('get_queried_object')->justReturn(null);
+    bindRouterRequest(new RouterFakeRequest(['date' => true, 'archive' => true]));
+
+    $router = makeRouter();
+    $router->resolve();
+
+    expect($router->didPass)->toBeFalse();
+  });
+
   it('renders the 404 controller when the request is a 404', function (): void {
     $this->routerRoot = makeRouterRoot();
     $notFound = writeRouterController($this->routerRoot, 'NotFoundView', '_404');
@@ -680,15 +694,14 @@ describe('should404 branches', function (): void {
 });
 
 describe('handle404', function (): void {
-  it('throws ControllerRegistration when no 404 controller is registered', function (): void {
+  it('lets WordPress answer the 404 when no 404 controller is registered', function (): void {
     $this->routerRoot = makeRouterRoot();
     Functions\when('get_queried_object')->justReturn(new stdClass());
     bindRouterRequest(new RouterFakeRequest());
 
     $router = makeRouter();
 
-    expect(fn (): mixed => $router->handle404())
-      ->toThrow(\Fern\Core\Errors\ControllerRegistration::class, 'No NotFound controller registered');
+    expect($router->handle404())->toBeNull();
   });
 
   it('invokes the registered 404 controller and sends a hijacked reply', function (): void {
@@ -706,6 +719,19 @@ describe('handle404', function (): void {
 });
 
 describe('handleGetRequest', function (): void {
+  it('renders a POST without X-Fern-Action through the controller like a GET', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'PostRenderPage', '_default');
+
+    Functions\when('get_queried_object')->justReturn(new stdClass());
+    bindRouterRequest(new RouterFakeRequest(['method' => 'POST', 'postType' => 'page']));
+
+    $router = makeRouter();
+
+    expect(fn (): mixed => $router->resolve())
+      ->toThrow(RouterException::class, 'Controller handle method must return a Reply object');
+  });
+
   it('dispatches a GET request to the matching view controller', function (): void {
     $this->routerRoot = makeRouterRoot();
     $class = writeRouterController($this->routerRoot, 'ProductView', 'product');
@@ -826,6 +852,25 @@ describe('resolveController', function (): void {
       'currentId' => -1,
       'term' => true,
       'taxonomy' => 'product_cat',
+    ]));
+
+    $router = makeRouter();
+
+    expect($router->resolveController())->toBe($class);
+  });
+
+  it('resolves a term archive by its taxonomy even when a page controller has the term id as handle', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'TermIdPageView', '12');
+    $class = writeRouterController($this->routerRoot, 'TermIdGenreView', 'genre');
+    writeRouterController($this->routerRoot, 'TermIdDefault', '_default');
+
+    Functions\when('get_queried_object')->justReturn((object) ['term_id' => 12, 'taxonomy' => 'genre']);
+
+    bindRouterRequest(new RouterFakeRequest([
+      'currentId' => 12,
+      'term' => true,
+      'taxonomy' => 'genre',
     ]));
 
     $router = makeRouter();
@@ -1010,6 +1055,7 @@ describe('resolveAdminActions', function (): void {
 
     Filters\expectApplied('fern:core:action:can_run')->andReturn(true);
     Functions\when('is_user_logged_in')->justReturn(true);
+    Functions\when('current_user_can')->justReturn(true);
 
     $router = makeRouter();
 
@@ -1115,6 +1161,31 @@ describe('resolveAdminActions', function (): void {
       ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
   });
 
+  it('answers 404 to an admin action when the user lacks the capability of the admin page', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M', 'capability' => 'manage_options']; }\n  public function purgeEverything(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    writeRouterController($this->routerRoot, 'CapabilityAdmin', 'fern-capability', [], $extra);
+
+    Functions\when('get_queried_object')->justReturn(new stdClass());
+    Functions\when('is_user_logged_in')->justReturn(true);
+    Functions\when('current_user_can')->alias(fn (string $capability): bool => $capability !== 'manage_options');
+
+    $request = new RouterFakeRequest([
+      'action' => true,
+      'method' => 'POST',
+      'urlParams' => ['page' => 'fern-capability'],
+    ]);
+    bindRouterRequest($request);
+    setRouterAction($request, 'purgeEverything');
+
+    guardUuidLeak();
+    $capture = haltReplySend();
+    $router = makeRouter();
+
+    expect(fn (): mixed => $router->resolveAdminActions())->toThrow(RouterHaltSend::class)
+      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+  });
+
   it('logs a missing action in dev mode and still resolves a null admin controller', function (): void {
     $this->routerRoot = makeRouterRoot();
     writeRouterController($this->routerRoot, 'DevMissDefault', '_default');
@@ -1170,6 +1241,25 @@ describe('boot closures', function (): void {
     ($callbacks['admin_init'])();
 
     expect(Router::getInstance()->didPass)->toBeTrue();
+  });
+});
+
+describe('template_include', function (): void {
+  it('hands back to WordPress the template it was given', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    bindRouterRequest(new RouterFakeRequest(['rest' => true]));
+
+    $callbacks = [];
+    Functions\when('add_filter')->alias(function (string $hook, $cb = null) use (&$callbacks): bool {
+      $callbacks[$hook] = $cb;
+      return true;
+    });
+    Functions\when('add_action')->justReturn(true);
+
+    Router::boot();
+
+    expect(($callbacks['template_include'])('/theme/index.php'))->toBe('/theme/index.php')
+      ->and(Router::passed())->toBeTrue();
   });
 });
 
@@ -1252,9 +1342,10 @@ describe('getArchivePageId WooCommerce branches', function (): void {
 });
 
 describe('handleAdminController inference', function (): void {
-  it('returns the controller inferred from the action name when no page param is present', function (): void {
+  it('returns the admin controller inferred from the action name when no page param is present', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $class = writeRouterController($this->routerRoot, 'InferredAdminView', 'inferred-admin', ['adminThing']);
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n";
+    $class = writeRouterController($this->routerRoot, 'InferredAdminPage', 'inferred-admin', ['adminThing'], $extra);
 
     $request = new RouterFakeRequest([
       'action' => true,
@@ -1267,6 +1358,23 @@ describe('handleAdminController inference', function (): void {
     $router = makeRouter();
 
     expect($router->resolveController('admin'))->toBe($class);
+  });
+
+  it('never infers a view controller from the action name on an admin request', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'InferredFrontView', 'inferred-front', ['frontThing']);
+
+    $request = new RouterFakeRequest([
+      'action' => true,
+      'method' => 'POST',
+      'body' => ['action' => 'frontThing'],
+    ]);
+    bindRouterRequest($request);
+    setRouterAction($request, 'frontThing');
+
+    $router = makeRouter();
+
+    expect($router->resolveController('admin'))->toBeNull();
   });
 });
 
@@ -1440,6 +1548,71 @@ describe('action error handling', function (): void {
     expect($capture->reply)->toBeInstanceOf(Reply::class)
       ->and($capture->reply->getBody())->toContain('Internal Server Error')
       ->and($capture->reply->getBody())->toContain('abcd-uuid');
+  });
+});
+
+describe('cached actions', function (): void {
+  it('never runs a cached action whose capability check fails', function (string $attributes): void {
+    $this->routerRoot = makeRouterRoot();
+    $extra = "  {$attributes}\n  public function cachedSecret(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $class = writeRouterController($this->routerRoot, 'CachedSecret' . substr(md5($attributes), 0, 8), 'cachedsecret', [], $extra);
+
+    $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
+    bindRouterRequest($request);
+    setRouterAction($request, 'cachedSecret');
+
+    Functions\when('current_user_can')->justReturn(false);
+    guardUuidLeak();
+    AttributesManager::boot();
+    $capture = haltReplySend();
+
+    $router = makeRouter();
+
+    expect(fn (): mixed => invokeHandleActionRequest($router, $class))->toThrow(RouterHaltSend::class)
+      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+  })->with([
+    'cache declared first' => "#[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]",
+    'capability declared first' => "#[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]",
+  ]);
+
+  it('never runs a cached action that the can_run filter refuses', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedRefused(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $class = writeRouterController($this->routerRoot, 'CachedRefusedCtrl', 'cachedrefused', [], $extra);
+
+    $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
+    bindRouterRequest($request);
+    setRouterAction($request, 'cachedRefused');
+
+    guardUuidLeak();
+    AttributesManager::boot();
+    Filters\expectApplied('fern:core:action:can_run')->andReturn(false);
+    $capture = haltReplySend();
+
+    $router = makeRouter();
+
+    expect(fn (): mixed => invokeHandleActionRequest($router, $class))->toThrow(RouterHaltSend::class)
+      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+  });
+
+  it('invokes a cached action with the request and the action', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedEcho(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { \$GLOBALS['fern_cached_echo'] = \$action->getName(); return (new Reply(200, 'echo'))->hijack(); }\n";
+    $class = writeRouterController($this->routerRoot, 'CachedEchoCtrl', 'cachedecho', [], $extra);
+
+    $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
+    bindRouterRequest($request);
+    setRouterAction($request, 'cachedEcho');
+
+    Functions\when('get_current_user_id')->justReturn(3);
+    guardUuidLeak();
+    AttributesManager::boot();
+    haltReplySend();
+    unset($GLOBALS['fern_cached_echo']);
+
+    invokeHandleActionRequest(makeRouter(), $class);
+
+    expect($GLOBALS['fern_cached_echo'] ?? null)->toBe('cachedEcho');
   });
 });
 

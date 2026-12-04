@@ -1,7 +1,9 @@
 <?php declare(strict_types=1);
 
 use Brain\Monkey\Functions;
+use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\HTTP\Request;
+use Fern\Core\Services\Router\Router;
 
 /**
  * Stubs every WordPress function the Request constructor touches so a real
@@ -46,6 +48,54 @@ final class InputControlledRequest extends Request {
 
   protected function readInput(): string|false {
     return self::$input;
+  }
+}
+
+/**
+ * Request whose multipart parser seam returns a controlled body, standing in for
+ * request_parse_body(), which reads php://input.
+ */
+final class MultipartControlledRequest extends Request {
+  /** @var array{0: array<mixed>, 1: array<mixed>} */
+  public static array $parsed = [[], []];
+
+  /**
+   * @param array{0: array<mixed>, 1: array<mixed>} $parsed
+   */
+  public static function build(array $parsed): self {
+    self::$parsed = $parsed;
+    Request::flushInstances();
+
+    return self::getInstance();
+  }
+
+  /**
+   * @return array{0: array<mixed>, 1: array<mixed>}
+   */
+  protected function readMultipartBody(): array {
+    return self::$parsed;
+  }
+}
+
+/**
+ * Request whose terminate() seam throws instead of exiting.
+ */
+final class TerminatingRequest extends Request {
+  protected function terminate(): never {
+    throw new RuntimeException('terminated');
+  }
+}
+
+/**
+ * Router double that records the 404 rendering it is asked for.
+ */
+final class NotFoundRecordingRouter extends Router {
+  public int $rendered = 0;
+
+  public function __construct() {}
+
+  public function handle404(): void {
+    $this->rendered++;
   }
 }
 
@@ -108,6 +158,7 @@ describe('body parsing', function (): void {
   });
 
   it('reads $_POST and $_FILES for multipart form-data', function (): void {
+    $_SERVER['REQUEST_METHOD'] = 'POST';
     $_SERVER['CONTENT_TYPE'] = 'multipart/form-data; boundary=xyz';
     $_POST = ['name' => 'Jane', 'email' => 'jane@x.test'];
     $_FILES = [
@@ -171,6 +222,33 @@ describe('body parsing', function (): void {
 
     expect(InputControlledRequest::build('raw text')->getBody())->toBe([]);
   });
+
+  it('removes the slashes WordPress added to a multipart body, so it reads like the same JSON body', function (): void {
+    $sent = ['company' => 'L\'Oréal "Paris" C:\\dir', 'tags' => ["it's"]];
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_SERVER['CONTENT_TYPE'] = 'multipart/form-data; boundary=xyz';
+    $_POST = ['company' => addslashes($sent['company']), 'tags' => [addslashes($sent['tags'][0])]];
+
+    $multipart = makeRequest()->getBody();
+
+    $_SERVER['CONTENT_TYPE'] = 'application/json';
+    $json = InputControlledRequest::build((string) json_encode($sent))->getBody();
+
+    expect($multipart)->toBe($sent)
+      ->and($json)->toBe($sent);
+  });
+
+  it('reads a multipart body sent with PUT through the request body parser, keeping its backslashes', function (): void {
+    $_SERVER['REQUEST_METHOD'] = 'PUT';
+    $_SERVER['CONTENT_TYPE'] = 'multipart/form-data; boundary=xyz';
+    $files = ['doc' => ['name' => 'a.pdf', 'type' => 'application/pdf', 'tmp_name' => '/tmp/php9', 'error' => 0, 'size' => 3]];
+    stubRequestBoot();
+
+    $req = MultipartControlledRequest::build([['name' => 'Bob', 'path' => 'C:\\dir'], $files]);
+
+    expect($req->getBody())->toBe(['name' => 'Bob', 'path' => 'C:\\dir'])
+      ->and($req->getFiles())->toBe($files);
+  });
 });
 
 describe('url and query parameters', function (): void {
@@ -198,6 +276,26 @@ describe('url and query parameters', function (): void {
       ->and($req->hasUrlParam('a'))->toBeFalse();
   });
 
+  it('removes the slashes WordPress added to query parameters', function (): void {
+    $_GET = ['q' => addslashes("l'adhésif \"rouge\""), 'filters' => [addslashes("it's")]];
+
+    $req = makeRequest();
+
+    expect($req->getUrlParam('q'))->toBe("l'adhésif \"rouge\"")
+      ->and($req->getUrlParam('filters'))->toBe(["it's"]);
+  });
+
+  it('removes the slashes WordPress added to the request uri and the user agent', function (): void {
+    $_SERVER['REQUEST_URI'] = addslashes("/search?q=it's");
+    $_SERVER['HTTP_USER_AGENT'] = addslashes('Agent "X"');
+
+    $req = makeRequest(['home_url' => 'https://example.test']);
+
+    expect($req->getUri())->toBe("/search?q=it's")
+      ->and($req->getUrl())->toBe("https://example.test/search?q=it's")
+      ->and($req->getUserAgent())->toBe('Agent "X"');
+  });
+
   it('builds the full url from home url and request uri', function (): void {
     $_SERVER['REQUEST_URI'] = '/blog/post';
 
@@ -222,6 +320,30 @@ describe('headers', function (): void {
       ->and($req->getHeader('missing'))->toBeNull();
   });
 
+  it('finds a header whatever the case of its name', function (): void {
+    $req = makeRequest(['headers' => [
+      'X-Wp-Nonce' => 'abc',
+      'content-type' => 'application/json',
+    ]]);
+
+    expect($req->getHeader('X-WP-Nonce'))->toBe('abc')
+      ->and($req->getHeader('x-wp-nonce'))->toBe('abc')
+      ->and($req->getHeader('Content-Type'))->toBe('application/json')
+      ->and($req->hasHeader('CONTENT-TYPE'))->toBeTrue()
+      ->and($req->getHeaders())->toBe(['X-Wp-Nonce' => 'abc', 'content-type' => 'application/json']);
+  });
+
+  it('strips the cookie header whatever the case of its name', function (): void {
+    $req = makeRequest(['headers' => ['cookie' => 'session=secret', 'X-Custom' => 'value']]);
+
+    expect($req->getHeaders())->toBe(['X-Custom' => 'value'])
+      ->and($req->hasHeader('Cookie'))->toBeFalse();
+  });
+
+  it('detects an action request sent with a lower-case header name', function (): void {
+    expect(makeRequest(['headers' => ['x-fern-action' => 'doThing']])->isAction())->toBeTrue();
+  });
+
   it('detects an action request via the X-Fern-Action header', function (): void {
     expect(makeRequest(['headers' => ['X-Fern-Action' => 'doThing']])->isAction())->toBeTrue();
 
@@ -242,6 +364,47 @@ describe('cookies', function (): void {
       ->and($req->getCookie('missing'))->toBeNull()
       ->and($req->hasCookie('theme'))->toBeTrue()
       ->and($req->hasCookie('missing'))->toBeFalse();
+  });
+
+  it('returns null for a cookie PHP parsed into an array instead of failing', function (): void {
+    $_COOKIE = ['__session' => ['x' => '1']];
+
+    expect(makeRequest()->getCookie('__session'))->toBeNull();
+  });
+
+  it('removes the slashes WordPress added to cookies', function (): void {
+    $_COOKIE = ['note' => addslashes('say "hi" it\'s')];
+
+    expect(makeRequest()->getCookie('note'))->toBe('say "hi" it\'s');
+  });
+});
+
+describe('set404', function (): void {
+  it('answers with a 404 status rendered by the 404 controller, not a redirect', function (): void {
+    Functions\when('status_header')->alias(static function (int $code): void {
+      header('HTTP/1.1 ' . $code . ' Not Found', true, $code);
+    });
+    Functions\when('nocache_headers')->justReturn(null);
+    stubRequestBoot();
+    $router = new NotFoundRecordingRouter();
+    $instances = (new ReflectionProperty(Singleton::class, '_instances'))->getValue();
+    $instances[Router::class] = $router;
+    (new ReflectionProperty(Singleton::class, '_instances'))->setValue(null, $instances);
+    $terminated = false;
+
+    try {
+      TerminatingRequest::getInstance()->set404();
+    } catch (RuntimeException $e) {
+      $terminated = $e->getMessage() === 'terminated';
+    }
+
+    $status = http_response_code();
+    header_remove();
+    header('HTTP/1.1 200 OK', true, 200);
+
+    expect($status)->toBe(404)
+      ->and($router->rendered)->toBe(1)
+      ->and($terminated)->toBeTrue();
   });
 });
 

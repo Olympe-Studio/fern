@@ -59,7 +59,7 @@ class FernControllerCommand {
 
     $subdir = isset($assocArgs['subdir']) ? ucfirst($assocArgs['subdir']) : '';
     $templateFile = isset($assocArgs['light']) ? 'LightController.php' : 'Controller.php';
-    $templatePath = Fern::getRoot() . '/fern/src/CLI/templates/' . $templateFile;
+    $templatePath = $this->templateDirectory() . $templateFile;
 
     if (!file_exists($templatePath)) {
       WP_CLI::error("Template file not found at {$templatePath}");
@@ -109,6 +109,13 @@ class FernControllerCommand {
     }
 
     WP_CLI::success("Controller {$name} created successfully in " . realpath($outputFile));
+  }
+
+  /**
+   * The directory holding the controller templates shipped with Fern.
+   */
+  protected function templateDirectory(): string {
+    return __DIR__ . '/templates/';
   }
 
   /**

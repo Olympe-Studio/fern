@@ -6,6 +6,7 @@ namespace Fern\Core\Services\HTTP;
 
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\Actions\Action;
+use Fern\Core\Services\Router\Router;
 use Fern\Core\Utils\JSON;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Filters;
@@ -112,9 +113,8 @@ class Request extends Singleton {
     $this->contentType = Types::getSafeString($_SERVER['CONTENT_TYPE'] ?? '');
 
     $headers = function_exists('getallheaders') ? getallheaders() : [];
-    unset($headers['Cookie']);
     /** @var array<string, string> $headers */
-    $this->headers = $headers;
+    $this->headers = array_filter($headers, static fn (string $name): bool => strcasecmp($name, 'Cookie') !== 0, ARRAY_FILTER_USE_KEY);
 
     $this->files = null;
 
@@ -122,11 +122,11 @@ class Request extends Singleton {
     $method = strtoupper(Types::getSafeString($_SERVER['REQUEST_METHOD'] ?? 'GET'));
     $this->method = $method;
 
-    $this->requestedUri = Types::getSafeString($_SERVER['REQUEST_URI'] ?? '');
-    $this->userAgent = Types::getSafeString($_SERVER['HTTP_USER_AGENT'] ?? '');
+    $this->requestedUri = stripslashes(Types::getSafeString($_SERVER['REQUEST_URI'] ?? ''));
+    $this->userAgent = stripslashes(Types::getSafeString($_SERVER['HTTP_USER_AGENT'] ?? ''));
 
     /** @var array<string, string> $cookies */
-    $cookies = $_COOKIE;
+    $cookies = self::unslash($_COOKIE);
     $this->cookies = $cookies;
 
     $this->url = \untrailingslashit(\get_home_url()) . $this->requestedUri;
@@ -152,7 +152,7 @@ class Request extends Singleton {
    * Checks if the current request is an action request.
    */
   public function isAction(): bool {
-    return isset($this->headers['X-Fern-Action']);
+    return $this->hasHeader('X-Fern-Action');
   }
 
   /**
@@ -365,9 +365,7 @@ class Request extends Singleton {
   }
 
   /**
-   * Force the current Request to be a 404.
-   *
-   * @codeCoverageIgnore Terminates the process via exit; not unit-testable in-process.
+   * Force the current Request to be a 404, answered in place by the 404 controller.
    */
   public function set404(): never {
     global $wp_query;
@@ -380,9 +378,9 @@ class Request extends Singleton {
     }
 
     status_header(404);
-    header('Location:' . trailingslashit(get_home_url()) . '404-not-found');
     nocache_headers();
-    exit;
+    Router::getInstance()->handle404();
+    $this->terminate();
   }
 
   /**
@@ -454,16 +452,14 @@ class Request extends Singleton {
   }
 
   /**
-   * Gets a specific header value.
+   * Gets a specific header value, whatever the case of its name.
    *
    * @param string $header The desired header key.
    *
    * @return mixed|null The provided header value or null.
    */
   public function getHeader(string $header) {
-    return $this->hasHeader($header)
-      ? $this->headers[$header]
-      : null;
+    return array_change_key_case($this->headers, CASE_LOWER)[strtolower($header)] ?? null;
   }
 
   /**
@@ -476,14 +472,14 @@ class Request extends Singleton {
   }
 
   /**
-   * Checks if a header is set.
+   * Checks if a header is set, whatever the case of its name.
    *
    * @param string $header The desired header key.
    *
    * @return bool True if the header is set, false otherwise.
    */
   public function hasHeader(string $header): bool {
-    return isset($this->headers[$header]);
+    return $this->getHeader($header) !== null;
   }
 
   /**
@@ -541,7 +537,9 @@ class Request extends Singleton {
    * @return string|null The cookie value or null if it doesn't exists.
    */
   public function getCookie(string $cookie): ?string {
-    return $this->cookies[$cookie] ?? null;
+    $value = $this->cookies[$cookie] ?? null;
+
+    return is_string($value) ? $value : null;
   }
 
   /**
@@ -827,12 +825,11 @@ class Request extends Singleton {
 
     // handles FormData javascript Objects.
     if (str_contains($this->contentType, 'multipart/form-data')) {
+      [$post, $files] = $this->method === 'POST' ? [self::unslash($_POST), $_FILES] : $this->readMultipartBody();
       /** @var UploadedFiles $files */
-      $files = $_FILES;
       $this->setFiles($files);
 
       /** @var array<string, mixed> $post */
-      $post = $_POST;
       $this->setBody($post);
 
       return;
@@ -877,13 +874,65 @@ class Request extends Singleton {
   }
 
   /**
+   * Parses a multipart body PHP left unparsed (any method but POST).
+   *
+   * Isolated behind a method so tests can supply the parsed body.
+   *
+   * @codeCoverageIgnore Reads php://input, which cannot be populated in-process.
+   *
+   * @return array{0: array<mixed>, 1: array<mixed>} The fields and the files.
+   */
+  protected function readMultipartBody(): array {
+    if (!function_exists('request_parse_body')) {
+      return [[], []];
+    }
+
+    try {
+      /** @var array{0: array<mixed>, 1: array<mixed>} $parsed */
+      $parsed = request_parse_body();
+
+      return $parsed;
+    } catch (\RequestParseBodyException) {
+      return [[], []];
+    }
+  }
+
+  /**
+   * Terminates the current request lifecycle.
+   *
+   * Isolated behind a method so tests can intercept it instead of exiting the whole process.
+   *
+   * @codeCoverageIgnore
+   */
+  protected function terminate(): never {
+    exit;
+  }
+
+  /**
+   * Removes the slashes wp_magic_quotes() added to a superglobal before Fern booted.
+   *
+   * @param array<mixed> $values The slashed values.
+   *
+   * @return array<mixed> The values as the client sent them.
+   */
+  private static function unslash(array $values): array {
+    array_walk_recursive($values, static function (mixed &$value): void {
+      if (is_string($value)) {
+        $value = stripslashes($value);
+      }
+    });
+
+    return $values;
+  }
+
+  /**
    * Sets the request Url Parameters
    *
    * @return QueryParams The array of parsed URL parameters.
    */
   private function parseUrlParams(): array {
     /** @var array<string, mixed> $params */
-    $params = $_GET;
+    $params = self::unslash($_GET);
 
     return $params;
   }

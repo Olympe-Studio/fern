@@ -26,7 +26,7 @@ use WP_REST_Response;
  *   path: string,
  *   method: string,
  *   callback: callable(Request): mixed,
- *   permission?: callable(WP_REST_Request<array<string,mixed>>): bool
+ *   permission?: callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)
  * }
  */
 class API extends Singleton {
@@ -57,7 +57,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): bool|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
    */
   public static function get(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('GET', $path, $callback, $permission);
@@ -65,7 +65,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): bool|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
    */
   public static function post(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('POST', $path, $callback, $permission);
@@ -73,7 +73,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): bool|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
    */
   public static function put(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('PUT', $path, $callback, $permission);
@@ -81,7 +81,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): bool|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
    */
   public static function delete(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('DELETE', $path, $callback, $permission);
@@ -89,7 +89,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): bool|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
    */
   public static function patch(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('PATCH', $path, $callback, $permission);
@@ -131,7 +131,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): bool|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
    */
   private static function addRoute(
     string $method,
@@ -167,17 +167,18 @@ class API extends Singleton {
   }
 
   /**
-   * @param callable(WP_REST_Request<array<string,mixed>>): bool|null $callback
+   * @param callable(WP_REST_Request<array<string,mixed>>): mixed|null $callback
    *
-   * @return callable(WP_REST_Request<array<string,mixed>>): bool
+   * @return callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)
    */
   private function wrapPermissionCallback(?callable $callback): callable {
-    return function (WP_REST_Request $request) use ($callback): bool {
+    return function (WP_REST_Request $request) use ($callback): bool|WP_Error {
       if ($callback === null) {
         return true;
       }
 
-      $isAllowed = $callback($request);
+      $result = $callback($request);
+      $isAllowed = !$result instanceof WP_Error && (bool) $result;
 
       if (!$isAllowed && ($this->config['useFernReply'] ?? false)) {
         $reply = new Reply(403, [
@@ -192,7 +193,7 @@ class API extends Singleton {
         // @codeCoverageIgnoreEnd
       }
 
-      return $isAllowed;
+      return $result instanceof WP_Error ? $result : $isAllowed;
     };
   }
 

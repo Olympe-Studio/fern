@@ -442,7 +442,7 @@ Cache::flush();
 Cache keys are auto-generated based on:
 1. Action name
 2. Controller class
-3. `varyBy` parameters (if specified)
+3. `varyBy` parameters when specified, otherwise the current user ID
 
 Example generated key: `fern_action_cache_DashboardController_getUserStats_user_id_42`
 
@@ -469,5 +469,5 @@ Example generated key: `fern_action_cache_DashboardController_getUserStats_user_
 - `varyBy` creates separate caches for parameter combinations
 - Caches are stored using WordPress transients by default
 - Combine with `#[Nonce]` and `#[RequireCapabilities]` for security
-- Cache validation happens before action execution
+- Nonce, capability and `can_run` checks run before the cache is read, so a cached reply never skips them
 - Cached responses bypass action execution entirely

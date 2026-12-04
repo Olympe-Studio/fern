@@ -84,6 +84,8 @@ class AttributesManager extends Singleton {
 
         if ($result !== true) {
           $errors[] = $result;
+
+          break;
         }
       }
 

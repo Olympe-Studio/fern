@@ -4,7 +4,6 @@ use Brain\Monkey\Functions;
 use Fern\Core\Services\Actions\Action;
 use Fern\Core\Services\Actions\Attributes\CacheHandler;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
-use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Fern;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Utils\Cache;
@@ -34,8 +33,7 @@ class CacheHandlerController {
     return (new Reply(200, ['count' => $this->calls]))->hijack();
   }
 
-  #[Nonce('x')]
-  public function notCache(): Reply {
+  public function uncached(): Reply {
     $this->calls++;
 
     return (new Reply(200, ['count' => $this->calls]))->hijack();
@@ -43,55 +41,51 @@ class CacheHandlerController {
 }
 
 /**
- * @return ReflectionAttribute<object>
+ * @param array<string, mixed> $body
  */
-function cacheAttribute(string $method, string $attributeClass = CacheReply::class): ReflectionAttribute {
-  $reflection = new ReflectionMethod(CacheHandlerController::class, $method);
+function invokeCached(CacheHandlerController $controller, array $body): mixed {
+  $action = new Action(new FakeRequest($body));
 
-  return $reflection->getAttributes($attributeClass)[0];
-}
-
-function setCacheAction(array $body): void {
-  $property = new ReflectionProperty(Action::class, 'current');
-  $property->setValue(null, new Action(new FakeRequest($body)));
+  return (new CacheHandler())->invoke(new ReflectionMethod($controller, $body['action']), $controller, new FakeRequest([]), $action);
 }
 
 beforeEach(function (): void {
   Functions\when('get_option')->justReturn([]);
   Functions\when('update_option')->justReturn(true);
   Functions\when('delete_option')->justReturn(true);
+  Functions\when('get_current_user_id')->justReturn(5);
+});
+
+describe('validation', function (): void {
+  it('validates a cached action without running it', function (): void {
+    $controller = new CacheHandlerController();
+    $attribute = (new ReflectionMethod($controller, 'build'))->getAttributes(CacheReply::class)[0];
+
+    $result = (new CacheHandler())->handle($attribute, $controller, 'build', new FakeRequest([]));
+
+    expect($result)->toBeTrue()
+      ->and($controller->calls)->toBe(0);
+  });
 });
 
 describe('cache miss', function (): void {
-  it('executes the action and stores the reply array on a miss', function (): void {
-    setCacheAction(['action' => 'build']);
+  it('executes the action and stores the reply array of the current user on a miss', function (): void {
     $controller = new CacheHandlerController();
 
-    $result = (new CacheHandler())->handle(
-      cacheAttribute('build'),
-      $controller,
-      'build',
-      new FakeRequest([]),
-    );
+    $reply = invokeCached($controller, ['action' => 'build']);
 
-    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build';
+    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build:user:5';
 
-    expect($result)->toBeTrue()
+    expect($reply)->toBeInstanceOf(Reply::class)
       ->and($controller->calls)->toBe(1)
       ->and(Cache::get($key))->toBeArray()
       ->and(Cache::get($key)['status'])->toBe(200);
   });
 
   it('varies the cache key by the configured action parameters', function (): void {
-    setCacheAction(['action' => 'varied', 'args' => ['id' => '7']]);
     $controller = new CacheHandlerController();
 
-    (new CacheHandler())->handle(
-      cacheAttribute('varied'),
-      $controller,
-      'varied',
-      new FakeRequest([]),
-    );
+    invokeCached($controller, ['action' => 'varied', 'args' => ['id' => '7']]);
 
     $key = 'fern:action:cache:' . CacheHandlerController::class . ':varied:7';
 
@@ -99,55 +93,58 @@ describe('cache miss', function (): void {
   });
 
   it('uses an explicit cache key when one is provided', function (): void {
-    setCacheAction(['action' => 'keyed']);
     $controller = new CacheHandlerController();
 
-    (new CacheHandler())->handle(
-      cacheAttribute('keyed'),
-      $controller,
-      'keyed',
-      new FakeRequest([]),
-    );
+    invokeCached($controller, ['action' => 'keyed']);
 
-    expect(Cache::get('fern:action:cache:fixed:key'))->toBeArray();
+    expect(Cache::get('fern:action:cache:fixed:key:user:5'))->toBeArray();
+  });
+
+  it('runs an action without CacheReply and caches nothing', function (): void {
+    $controller = new CacheHandlerController();
+
+    $reply = invokeCached($controller, ['action' => 'uncached']);
+
+    expect($reply)->toBeInstanceOf(Reply::class)
+      ->and($controller->calls)->toBe(1)
+      ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
   });
 });
 
 describe('cache hit', function (): void {
   it('replays the cached reply without executing the action when not in dev', function (): void {
-    setCacheAction(['action' => 'build']);
     $controller = new CacheHandlerController();
 
-    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build';
-    $cached = (new Reply(201, ['from' => 'cache']))->hijack()->toArray();
-    Cache::set($key, $cached);
+    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build:user:5';
+    Cache::set($key, (new Reply(201, ['from' => 'cache']))->hijack()->toArray());
 
-    $result = (new CacheHandler())->handle(
-      cacheAttribute('build'),
-      $controller,
-      'build',
-      new FakeRequest([]),
-    );
+    $reply = invokeCached($controller, ['action' => 'build']);
 
-    expect($result)->toBeTrue()
+    expect($reply)->toBeInstanceOf(Reply::class)
+      ->and($reply->toArray()['status'])->toBe(201)
       ->and($controller->calls)->toBe(0);
   });
 
-  it('falls back to executing the action when the cached payload cannot be replayed', function (): void {
-    setCacheAction(['action' => 'build']);
+  it('never replays the cached reply of another user', function (): void {
     $controller = new CacheHandlerController();
 
-    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build';
+    Functions\when('get_current_user_id')->justReturn(1);
+    invokeCached($controller, ['action' => 'build']);
+    Functions\when('get_current_user_id')->justReturn(2);
+    invokeCached($controller, ['action' => 'build']);
+
+    expect($controller->calls)->toBe(2);
+  });
+
+  it('falls back to executing the action when the cached payload is not a stored reply', function (): void {
+    $controller = new CacheHandlerController();
+
+    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build:user:5';
     Cache::set($key, ['status' => 'not-an-int', 'body' => fn () => null]);
 
-    $result = (new CacheHandler())->handle(
-      cacheAttribute('build'),
-      $controller,
-      'build',
-      new FakeRequest([]),
-    );
+    $reply = invokeCached($controller, ['action' => 'build']);
 
-    expect($result)->toBeTrue()
+    expect($reply)->toBeInstanceOf(Reply::class)
       ->and($controller->calls)->toBe(1);
   });
 });
@@ -157,38 +154,13 @@ describe('development mode', function (): void {
     $isDev = new ReflectionProperty(Fern::class, 'isDev');
     $isDev->setValue(null, true);
 
-    setCacheAction(['action' => 'build']);
     $controller = new CacheHandlerController();
 
-    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build';
-    $cached = (new Reply(201, ['from' => 'cache']))->hijack()->toArray();
-    Cache::set($key, $cached);
+    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build:user:5';
+    Cache::set($key, (new Reply(201, ['from' => 'cache']))->hijack()->toArray());
 
-    $result = (new CacheHandler())->handle(
-      cacheAttribute('build'),
-      $controller,
-      'build',
-      new FakeRequest([]),
-    );
+    invokeCached($controller, ['action' => 'build']);
 
-    expect($result)->toBeTrue()
-      ->and($controller->calls)->toBe(1);
-  });
-});
-
-describe('non-cache attribute', function (): void {
-  it('short-circuits to true and never touches the cache', function (): void {
-    setCacheAction(['action' => 'notCache']);
-    $controller = new CacheHandlerController();
-
-    $result = (new CacheHandler())->handle(
-      cacheAttribute('notCache', Nonce::class),
-      $controller,
-      'notCache',
-      new FakeRequest([]),
-    );
-
-    expect($result)->toBeTrue()
-      ->and($controller->calls)->toBe(0);
+    expect($controller->calls)->toBe(1);
   });
 });

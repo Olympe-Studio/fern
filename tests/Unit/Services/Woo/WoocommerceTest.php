@@ -177,6 +177,17 @@ describe('getConfig', function (): void {
     ]);
   });
 
+  it('keeps the store e-mail addresses out of the config sent to visitors', function (): void {
+    stubFullConfigEnvironment();
+
+    $config = Woocommerce::getConfig();
+
+    expect($config)->not->toHaveKey('admin_email')
+      ->and($config)->not->toHaveKey('email_from_name')
+      ->and($config)->not->toHaveKey('email_from_address')
+      ->and(json_encode($config))->not->toContain('@shop.test');
+  });
+
   it('caches the resolved config so it is built only once', function (): void {
     stubFullConfigEnvironment();
 

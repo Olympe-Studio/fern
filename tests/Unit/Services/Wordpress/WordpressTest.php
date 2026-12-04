@@ -66,27 +66,26 @@ describe('boot gating', function (): void {
     Wordpress::boot();
   });
 
-  it('skips the registration helpers during an ajax request', function (): void {
-    stubRequestConstruction('GET');
-    Functions\when('wp_doing_ajax')->justReturn(true);
-    Functions\when('wp_doing_cron')->justReturn(false);
-    Config::getInstance()->setConfig(['core' => ['excerpt' => ['length' => 20]]]);
+  it('registers excerpts and upload mimes but skips the admin helpers outside a plain GET request', function (string $method, bool $ajax, bool $cron): void {
+    stubRequestConstruction($method);
+    Functions\when('wp_doing_ajax')->justReturn($ajax);
+    Functions\when('wp_doing_cron')->justReturn($cron);
+    Config::getInstance()->setConfig(['core' => [
+      'excerpt' => ['length' => 20],
+      'upload_mimes' => ['svg' => 'image/svg+xml'],
+      'dashboard_widgets' => ['disable' => ['dashboard_quick_press' => true]],
+    ]]);
 
-    Filters\expectAdded('excerpt_length')->never();
-
-    Wordpress::boot();
-  });
-
-  it('skips the registration helpers on a non-GET request', function (): void {
-    stubRequestConstruction('POST');
-    Functions\when('wp_doing_ajax')->justReturn(false);
-    Functions\when('wp_doing_cron')->justReturn(false);
-    Config::getInstance()->setConfig(['core' => ['excerpt' => ['length' => 20]]]);
-
-    Filters\expectAdded('excerpt_length')->never();
+    Filters\expectAdded('excerpt_length')->once();
+    Filters\expectAdded('upload_mimes')->once();
+    Actions\expectAdded('wp_dashboard_setup')->never();
 
     Wordpress::boot();
-  });
+  })->with([
+    'ajax' => ['GET', true, false],
+    'cron' => ['GET', false, true],
+    'upload POST' => ['POST', false, false],
+  ]);
 });
 
 describe('bootExcerpt', function (): void {

@@ -6,6 +6,7 @@ use Fern\Core\Config;
 use Fern\Core\Fern;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Events;
+use WP_Textdomain_Registry;
 
 class I18N {
   private const DEFAULT_DOMAIN = 'fern';
@@ -43,6 +44,19 @@ class I18N {
 
     Events::on('pll_language_defined', [self::class, 'loadTextDomainLate'], 0);
     Events::on('wp', [self::class, 'loadTextDomainLate'], 20);
+    Events::on('after_setup_theme', [self::class, 'registerLanguagesPath'], 0);
+  }
+
+  /**
+   * Registers the languages folder of the domain with WordPress, so it loads the domain just in time where neither
+   * hook above fires (WP-CLI, cron) and again after a switch_to_locale().
+   */
+  public static function registerLanguagesPath(): void {
+    $registry = $GLOBALS['wp_textdomain_registry'] ?? null;
+
+    if ($registry instanceof WP_Textdomain_Registry && self::$storedDomain !== '') {
+      $registry->set_custom_path(self::$storedDomain, self::$storedLanguagesPath);
+    }
   }
 
   /**

@@ -44,7 +44,6 @@ function blocksResetFernDev(): void {
 }
 
 /**
- * @param mixed $value
  */
 function blocksSetFernDev(mixed $value): void {
   $prop = new ReflectionProperty(Fern::class, 'isDev');
@@ -98,11 +97,11 @@ describe('editor utilities', function (): void {
     $existing = [['slug' => 'common', 'title' => 'Common']];
 
     Filters\expectApplied('fern:gutenberg:block_categories')
-      ->once()
-      ->andReturn([['slug' => 'fern', 'title' => 'Fern']]);
+        ->once()
+        ->andReturn([['slug' => 'fern', 'title' => 'Fern']]);
 
     expect(Blocks::getInstance()->addBlockCategories($existing))
-      ->toBe([['slug' => 'fern', 'title' => 'Fern']]);
+        ->toBe([['slug' => 'fern', 'title' => 'Fern']]);
   });
 
   it('falls back to the existing categories when the filter returns a non-array', function (): void {
@@ -151,7 +150,7 @@ describe('asset collection', function (): void {
 
     expect($blocks->getAssets())->toBe(['css' => ['/a.css'], 'js' => ['/a.js']]);
     expect(fn () => $blocks->addAssets('font', '/a.woff'))
-      ->toThrow(Exception::class, 'Invalid asset type. Must be css or js.');
+        ->toThrow(Exception::class, 'Invalid asset type. Must be css or js.');
   });
 });
 
@@ -189,7 +188,7 @@ describe('manifest loading', function (): void {
     Filters\expectApplied('fern:gutenberg:manifest_path')->andReturn('/nope/missing-manifest.json');
 
     expect(fn () => Blocks::getInstance()->getManifest())
-      ->toThrow(Exception::class, 'Manifest file not found. Has Astro been built?');
+        ->toThrow(Exception::class, 'Manifest file not found. Has Astro been built?');
   });
 
   it('throws when an existing manifest file cannot be read', function (): void {
@@ -204,7 +203,7 @@ describe('manifest loading', function (): void {
 
     try {
       expect(fn () => Blocks::getInstance()->getManifest())
-        ->toThrow(Exception::class, 'Unable to read manifest file.');
+          ->toThrow(Exception::class, 'Unable to read manifest file.');
     } finally {
       restore_error_handler();
       stream_wrapper_unregister('fernfail');
@@ -212,23 +211,40 @@ describe('manifest loading', function (): void {
   });
 });
 
-describe('addBlockAssets', function (): void {
-  it('extracts external css and js assets, skipping the shared first entry', function (): void {
-    Functions\when('get_transient')->justReturn([
-      'pages' => [
-        '/blocks/hero' => [
-          'styles' => [
-            ['type' => 'external', 'src' => '/shared.css'],
-            ['type' => 'external', 'src' => '/hero.css'],
-            ['type' => 'inline', 'src' => '/skip.css'],
-          ],
-          'scripts' => [
-            ['type' => 'external', 'value' => '/shared.js'],
-            ['type' => 'external', 'value' => '/hero.js'],
-          ],
+/**
+ * A build manifest whose block pages are keyed like Astro writes them (PascalCase), each loading the shared bundle.
+ *
+ * @return array<string, mixed>
+ */
+function blocksManifest(): array {
+  return [
+    'pages' => [
+      '/blocks/Hero' => [
+        'styles' => [
+          ['type' => 'external', 'src' => '/shared.css'],
+          ['type' => 'external', 'src' => '/hero.css'],
+          ['type' => 'inline', 'src' => '/skip.css'],
+        ],
+        'scripts' => [
+          ['type' => 'external', 'value' => '/shared.js'],
+          ['type' => 'external', 'value' => '/hero.js'],
         ],
       ],
-    ]);
+      '/blocks/InfoBox' => [
+        'styles' => [
+          ['type' => 'external', 'src' => '/shared.css'],
+        ],
+        'scripts' => [
+          ['type' => 'external', 'value' => '/shared.js'],
+        ],
+      ],
+    ],
+  ];
+}
+
+describe('addBlockAssets', function (): void {
+  it('extracts the external css and js of a PascalCase block page, without the assets every block shares', function (): void {
+    Functions\when('get_transient')->justReturn(blocksManifest());
 
     $blocks = Blocks::getInstance();
     $blocks->addBlockAssets('Hero');
@@ -237,6 +253,29 @@ describe('addBlockAssets', function (): void {
       'css' => ['/hero.css'],
       'js' => ['/hero.js'],
     ]);
+  });
+
+  it('keeps the shared bundle out of a block whose own inline css comes first', function (): void {
+    Functions\when('get_transient')->justReturn([
+      'pages' => [
+        '/blocks/imageslider' => [
+          'styles' => [
+            ['type' => 'inline', 'value' => '.slider{}'],
+            ['type' => 'external', 'src' => '/shared.css'],
+          ],
+        ],
+        '/blocks/infobox' => [
+          'styles' => [
+            ['type' => 'external', 'src' => '/shared.css'],
+          ],
+        ],
+      ],
+    ]);
+
+    $blocks = Blocks::getInstance();
+    $blocks->addBlockAssets('ImageSlider');
+
+    expect($blocks->getAssets())->toBe(['css' => [], 'js' => []]);
   });
 
   it('logs and skips when the block is absent from the manifest', function (): void {
@@ -250,16 +289,7 @@ describe('addBlockAssets', function (): void {
   });
 
   it('processes a block only once', function (): void {
-    Functions\when('get_transient')->justReturn([
-      'pages' => [
-        '/blocks/hero' => [
-          'styles' => [
-            ['type' => 'external', 'src' => '/shared.css'],
-            ['type' => 'external', 'src' => '/hero.css'],
-          ],
-        ],
-      ],
-    ]);
+    Functions\when('get_transient')->justReturn(blocksManifest());
 
     $blocks = Blocks::getInstance();
     $blocks->addBlockAssets('hero');
@@ -270,22 +300,13 @@ describe('addBlockAssets', function (): void {
 });
 
 describe('handleQueue', function (): void {
-  it('processes the queued blocks and returns the consolidated assets', function (): void {
-    Functions\when('get_transient')->justReturn([
-      'pages' => [
-        '/blocks/hero' => [
-          'styles' => [
-            ['type' => 'external', 'src' => '/shared.css'],
-            ['type' => 'external', 'src' => '/hero.css'],
-          ],
-        ],
-      ],
-    ]);
+  it('collects the assets of a queued block from its PascalCase manifest page', function (): void {
+    Functions\when('get_transient')->justReturn(blocksManifest());
 
     $blocks = Blocks::getInstance();
     $blocks->queueBlock('Hero');
 
-    expect($blocks->handleQueue())->toBe(['css' => ['/hero.css'], 'js' => []]);
+    expect($blocks->handleQueue())->toBe(['css' => ['/hero.css'], 'js' => ['/hero.js']]);
   });
 });
 
@@ -310,11 +331,11 @@ describe('getBlockName', function (): void {
 describe('filterRenderBlock', function (): void {
   it('passes the html through the render_block:html filter', function (): void {
     Filters\expectApplied('fern:gutenberg:render_block:html')
-      ->once()
-      ->andReturn('<filtered>');
+        ->once()
+        ->andReturn('<filtered>');
 
     expect(Blocks::getInstance()->filterRenderBlock('<raw>', ['blockName' => 'core/group']))
-      ->toBe('<filtered>');
+        ->toBe('<filtered>');
   });
 });
 
@@ -328,7 +349,7 @@ describe('collectAssetsOnRender', function (): void {
     $reflection = new ReflectionProperty($blocks, 'queuedBlocks');
 
     expect($html)->toBe('<x>')
-      ->and($reflection->getValue($blocks))->toBe([]);
+        ->and($reflection->getValue($blocks))->toBe([]);
   });
 
   it('returns early when the should_queue filter opts out', function (): void {
@@ -342,7 +363,7 @@ describe('collectAssetsOnRender', function (): void {
     $reflection = new ReflectionProperty($blocks, 'queuedBlocks');
 
     expect($html)->toBe('<x>')
-      ->and($reflection->getValue($blocks))->toBe([]);
+        ->and($reflection->getValue($blocks))->toBe([]);
   });
 
   it('queues the resolved block name in production', function (): void {
@@ -389,11 +410,9 @@ describe('registerBlocks', function (): void {
     Filters\expectApplied('fern:gutenberg:blocks_register')->andReturn([$dir]);
 
     Functions\expect('register_block_type')
-      ->once()
-      ->with($dir, Mockery::on(static function (array $settings): bool {
-        return $settings['name'] === 'acf/hero'
-          && is_callable($settings['render_callback']);
-      }));
+        ->once()
+        ->with($dir, Mockery::on(static fn (array $settings): bool => $settings['name'] === 'acf/hero'
+            && is_callable($settings['render_callback'])));
 
     Blocks::getInstance()->registerBlocks();
 
@@ -491,11 +510,11 @@ describe('renderBlock', function (): void {
     Filters\expectApplied('fern:gutenberg:render_block_view')->andReturnUsing(fn ($v) => $v);
     Filters\expectApplied('fern:gutenberg:render_block_override')->andReturn('<x>');
     Filters\expectApplied('fern:gutenberg:render_block_data')
-      ->andReturnUsing(function ($data) use (&$capturedData) {
-        $capturedData = $data;
+        ->andReturnUsing(function ($data) use (&$capturedData) {
+          $capturedData = $data;
 
-        return $data;
-      });
+          return $data;
+        });
     Filters\expectApplied('fern:gutenberg:render_block_html')->andReturnUsing(fn ($h) => $h);
 
     ob_start();

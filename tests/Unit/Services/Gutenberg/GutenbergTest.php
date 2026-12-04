@@ -94,7 +94,7 @@ describe('construction', function (): void {
     ]);
 
     expect($gutenberg->explicitlyShowOnPostTypes(false, 'post'))->toBeFalse()
-      ->and($gutenberg->filterAllowedBlocks(['kept']))->toBe(['kept']);
+        ->and($gutenberg->filterAllowedBlocks(['kept']))->toBe(['kept']);
   });
 });
 
@@ -147,6 +147,13 @@ describe('explicitlyShowOnPostTypes', function (): void {
     expect($gutenberg->explicitlyShowOnPostTypes(false, 'page'))->toBeTrue();
   });
 
+  it('matches the page when its id is listed as an integer', function (): void {
+    $GLOBALS['post'] = new WP_Post(['ID' => 5794]);
+    $gutenberg = makeGutenberg(['show_on_post_types' => [5794]]);
+
+    expect($gutenberg->explicitlyShowOnPostTypes(false, 'page'))->toBeTrue();
+  });
+
   it('rejects the page when its id is not listed', function (): void {
     $GLOBALS['post'] = new WP_Post(['ID' => 99]);
     $gutenberg = makeGutenberg(['show_on_post_types' => ['12']]);
@@ -158,7 +165,7 @@ describe('explicitlyShowOnPostTypes', function (): void {
     $gutenberg = makeGutenberg(['show_on_post_types' => ['product']]);
 
     expect($gutenberg->explicitlyShowOnPostTypes(false, 'product'))->toBeTrue()
-      ->and($gutenberg->explicitlyShowOnPostTypes(false, 'event'))->toBeFalse();
+        ->and($gutenberg->explicitlyShowOnPostTypes(false, 'event'))->toBeFalse();
   });
 });
 
@@ -173,7 +180,7 @@ describe('filterAllowedBlocks', function (): void {
     $gutenberg = makeGutenberg([]);
 
     expect($gutenberg->filterAllowedBlocks(['core/quote']))->toBe(['core/quote'])
-      ->and($gutenberg->filterAllowedBlocks(true))->toBeTrue();
+        ->and($gutenberg->filterAllowedBlocks(true))->toBeTrue();
   });
 
   it('excludes blocks matching a namespace wildcard pattern', function (): void {

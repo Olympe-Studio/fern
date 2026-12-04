@@ -48,6 +48,19 @@ class Utils {
   }
 
   /**
+   * Writes a file so that a concurrent reader sees its old or its new content, never part of it: the content goes to
+   * a temporary file of the same directory, which then replaces the file.
+   *
+   * @param string $path    The file to write
+   * @param string $content Its new content
+   */
+  public static function writeAtomically(string $path, string $content): void {
+    $temporary = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
+    file_put_contents($temporary, $content);
+    rename($temporary, $path);
+  }
+
+  /**
    * Get the number of arguments expected by a callable.
    *
    * @param callable $callable The callable to inspect.

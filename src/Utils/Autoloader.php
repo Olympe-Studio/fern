@@ -114,6 +114,18 @@ class Autoloader extends Singleton {
   }
 
   /**
+   * Drops a rewritten PHP file from opcache, so the next include compiles its new content
+   * even when opcache never revalidates timestamps (production).
+   *
+   * @param string $path The rewritten file
+   */
+  public static function forgetCompiled(string $path): void {
+    if (function_exists('opcache_invalidate')) {
+      opcache_invalidate($path, true);
+    }
+  }
+
+  /**
    * Get files recursively
    *
    * @param string        $dir    The directory to search in
@@ -165,7 +177,6 @@ class Autoloader extends Singleton {
    * @param array<string> $files The files to include
    */
   private static function createIncludesFile(array $files): void {
-    $timestamp = date('Y-m-d H:i:s');
     $env = Fern::isDev() ? 'development' : 'production';
     $fileCount = count($files);
 
@@ -176,7 +187,6 @@ class Autoloader extends Singleton {
  *
  * This file is auto-generated. DO NOT MODIFY.
  *
- * Generated: {$timestamp}
  * Environment: {$env}
  * Files: {$fileCount} (underscore files only)
  */
@@ -190,7 +200,12 @@ PHP;
       $relativePath = str_replace($root, '', $file);
       $content .= "require_once __DIR__ . '{$relativePath}';" . PHP_EOL;
     }
-    file_put_contents(self::getIncludesPath(), $content);
+    $path = self::getIncludesPath();
+
+    if (!is_file($path) || file_get_contents($path) !== $content) {
+      Utils::writeAtomically($path, $content);
+      self::forgetCompiled($path);
+    }
   }
 
   /**

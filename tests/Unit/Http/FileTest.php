@@ -184,6 +184,60 @@ describe('getAllFromCurrentRequest', function (): void {
       ->and($files[1]->getSize())->toBe(200);
   });
 
+  it('keeps the files of an input with named keys', function (): void {
+    $_FILES = [
+      'docs' => [
+        'name' => ['cv' => 'cv.pdf', 'letter' => 'letter.pdf'],
+        'type' => ['cv' => 'application/pdf', 'letter' => 'application/pdf'],
+        'tmp_name' => ['cv' => '/tmp/a', 'letter' => '/tmp/b'],
+        'error' => ['cv' => 0, 'letter' => 0],
+        'size' => ['cv' => 100, 'letter' => 200],
+      ],
+    ];
+
+    $files = File::getAllFromCurrentRequest();
+
+    expect($files)->toHaveCount(2)
+      ->and($files[0]->getId())->toBe('docs_cv')
+      ->and($files[0]->getName())->toBe('cv.pdf')
+      ->and($files[0]->getTmpName())->toBe('/tmp/a')
+      ->and($files[1]->getId())->toBe('docs_letter')
+      ->and($files[1]->getName())->toBe('letter.pdf')
+      ->and($files[1]->getSize())->toBe(200);
+  });
+
+  it('never takes the client full_path as the server path that delete() removes', function (): void {
+    $victim = makeTmpFile('precious');
+    $_FILES = [
+      'doc' => [
+        'name' => 'a.txt',
+        'full_path' => $victim,
+        'type' => 'text/plain',
+        'tmp_name' => '/tmp/does-not-exist-a',
+        'error' => 0,
+        'size' => 1,
+      ],
+      'gallery' => [
+        'name' => ['b.txt'],
+        'full_path' => [$victim],
+        'type' => ['text/plain'],
+        'tmp_name' => ['/tmp/does-not-exist-b'],
+        'error' => [0],
+        'size' => [1],
+      ],
+    ];
+
+    $files = File::getAllFromCurrentRequest();
+
+    foreach ($files as $file) {
+      $file->delete();
+    }
+
+    expect(file_exists($victim))->toBeTrue()
+      ->and($files[0]->getFullPath())->toBe('')
+      ->and($files[1]->getFullPath())->toBe('');
+  });
+
   it('combines single and multiple inputs while keeping sequential indexes', function (): void {
     $_FILES = [
       'single' => [
@@ -234,15 +288,17 @@ describe('allowed extensions filter', function (): void {
       ->and($blocked->isFileExtensionAllowed())->toBeFalse();
   });
 
-  it('only lowercases the disallowed list, so an upper-cased extension slips through', function (): void {
+  it('refuses a disallowed extension whatever its case', function (string $name): void {
     Functions\when('apply_filters')->alias(fn (string $hook, mixed $value): mixed => $value);
 
-    $lower = new File('id', 'evil.php', '/tmp/x', 'text/plain', '/tmp/x', 0, 1);
-    $upper = new File('id', 'evil.PHP', '/tmp/x', 'text/plain', '/tmp/x', 0, 1);
+    expect((new File('id', $name, '/tmp/x', 'text/plain', '/tmp/x', 0, 1))->isFileExtensionAllowed())->toBeFalse();
+  })->with(['evil.php', 'evil.PHP', 'evil.Php']);
 
-    expect($lower->isFileExtensionAllowed())->toBeFalse()
-      ->and($upper->isFileExtensionAllowed())->toBeTrue();
-  });
+  it('refuses the other extensions a web server runs or renders', function (string $name): void {
+    Functions\when('apply_filters')->alias(fn (string $hook, mixed $value): mixed => $value);
+
+    expect((new File('id', $name, '/tmp/x', 'text/plain', '/tmp/x', 0, 1))->isFileExtensionAllowed())->toBeFalse();
+  })->with(['shell.phtml', 'shell.phar', 'shell.pht', 'shell.php5', 'shell.phps', 'page.shtml', 'page.html', 'page.htm', 'drawing.svg', 'drawing.svgz']);
 });
 
 describe('mutators and serialisation', function (): void {
@@ -368,6 +424,15 @@ describe('upload validation (canUpload branches)', function (): void {
     'extension' => [UPLOAD_ERR_EXTENSION, 'stopped by extension'],
   ]);
 
+  it('rejects an SVG whatever extension it is sent with', function (): void {
+    $tmp = makeTmpFile('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    $file = new File('id', 'logo.png', $tmp, 'image/png', $tmp, UPLOAD_ERR_OK, 80);
+    Functions\when('wp_handle_upload')->justReturn(['file' => '/uploads/logo.png', 'url' => 'https://site.test/logo.png']);
+
+    expect(fn (): null => $file->upload())
+      ->toThrow(FileHandlingError::class, 'File type not allowed. Received : image/png');
+  });
+
   it('rejects a file whose real MIME type is not allowed', function (): void {
     $tmp = makeTmpFile("\x00\x01\x02binary-not-allowed");
     $file = new File('id', 'thing.bin', $tmp, 'application/octet-stream', $tmp, UPLOAD_ERR_OK, 10);
@@ -421,6 +486,43 @@ describe('upload success flow', function (): void {
 
     expect(fn (): null => $file->upload('../../escape'))
       ->toThrow(FileHandlingError::class, 'Invalid upload path');
+  });
+
+  it('refuses a path that climbs into a sibling folder sharing the uploads prefix', function (): void {
+    $uploadsDir = sys_get_temp_dir() . '/fern-file-test-uploads-' . uniqid('', true);
+    mkdir($uploadsDir, 0777, true);
+    mkdir($uploadsDir . '-private', 0777, true);
+
+    $tmp = makeTmpFile('plain text content');
+    $file = new File('doc', 'note.txt', $tmp, 'text/plain', $tmp, UPLOAD_ERR_OK, 18);
+
+    Functions\when('wp_upload_dir')->justReturn(['basedir' => $uploadsDir]);
+    Functions\when('wp_handle_upload')->justReturn(['file' => $uploadsDir . '-private/note.txt', 'url' => 'https://site.test/note.txt']);
+
+    expect(fn (): null => $file->upload('../' . basename($uploadsDir) . '-private'))
+      ->toThrow(FileHandlingError::class, 'Invalid upload path');
+
+    removeDirRecursive($uploadsDir);
+    removeDirRecursive($uploadsDir . '-private');
+  });
+
+  it('accepts a path whose folder does not exist yet, for the upload to create it', function (): void {
+    $uploadsDir = sys_get_temp_dir() . '/fern-file-test-uploads-' . uniqid('', true);
+    mkdir($uploadsDir, 0777, true);
+
+    $tmp = makeTmpFile('plain text content');
+    $file = new File('doc', 'note.txt', $tmp, 'text/plain', $tmp, UPLOAD_ERR_OK, 18);
+
+    Functions\when('wp_upload_dir')->justReturn(['basedir' => $uploadsDir]);
+    Functions\expect('wp_handle_upload')
+      ->once()
+      ->andReturn(['file' => $uploadsDir . '/forms/2026/note.txt', 'url' => 'https://site.test/forms/2026/note.txt']);
+
+    $file->upload('forms/2026');
+
+    expect($file->getFullPath())->toBe($uploadsDir . '/forms/2026/note.txt');
+
+    removeDirRecursive($uploadsDir);
   });
 
   it('accepts a path within the uploads directory and applies the dir filter', function (): void {
@@ -490,6 +592,41 @@ describe('upload_dir path filter', function (): void {
     expect($rewritten['path'])->toBe('/base/sub')
       ->and($rewritten['url'])->toBe('https://site.test/base/sub')
       ->and($rewritten['subdir'])->toBe('/sub');
+
+    removeDirRecursive($uploadsDir);
+  });
+});
+
+describe('upload_dir filters lifetime', function (): void {
+  it('removes every upload_dir filter it added once the upload is done', function (): void {
+    Functions\when('apply_filters')->alias(fn (string $hook, mixed $value): mixed => $value);
+    $registered = [];
+    Functions\when('add_filter')->alias(function (string $hook, $callback, int $priority = 10) use (&$registered): bool {
+      $registered[] = [$hook, $callback, $priority];
+
+      return true;
+    });
+    Functions\when('remove_filter')->alias(function (string $hook, $callback, int $priority = 10) use (&$registered): bool {
+      foreach ($registered as $index => [$name, $registeredCallback, $registeredPriority]) {
+        if ($name === $hook && $registeredCallback === $callback && $registeredPriority === $priority) {
+          unset($registered[$index]);
+
+          return true;
+        }
+      }
+
+      return false;
+    });
+
+    $uploadsDir = sys_get_temp_dir() . '/fern-file-test-uploads-' . uniqid('', true);
+    mkdir($uploadsDir . '/forms', 0777, true);
+    Functions\when('wp_upload_dir')->justReturn(['basedir' => $uploadsDir]);
+    Functions\when('wp_handle_upload')->justReturn(['file' => $uploadsDir . '/forms/note.txt', 'url' => 'https://site.test/forms/note.txt']);
+
+    $tmp = makeTmpFile('plain text content');
+    (new File('doc', 'note.txt', $tmp, 'text/plain', $tmp, UPLOAD_ERR_OK, 18))->upload('forms');
+
+    expect($registered)->toBe([]);
 
     removeDirRecursive($uploadsDir);
   });

@@ -12,7 +12,7 @@ class CacheReply {
   /**
    * @param int           $ttl    Time to live in seconds
    * @param string|null   $key    Custom cache key. If null, one will be generated automatically
-   * @param array<string> $varyBy Array of action parameters to vary the cache by
+   * @param array<string> $varyBy Action args the reply varies by. Empty: one cached reply per user. Set: one reply per combination of those args, shared by every user
    */
   public function __construct(
       public readonly int $ttl = 3600,

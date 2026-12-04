@@ -193,6 +193,17 @@ describe('validateMethod failure branches', function (): void {
       ->toThrow(AttributeValidationException::class, 'Missing required capability: manage_options');
   });
 
+  it('stops at the first failed attribute', function (): void {
+    setManagerAction(['action' => 'x', 'args' => ['_nonce' => 'bad']]);
+    Functions\when('wp_verify_nonce')->justReturn(false);
+    Functions\expect('current_user_can')->never();
+
+    $manager = bootManagerWithDefaults();
+
+    expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), 'doubleGuarded', new FakeRequest([])))
+      ->toThrow(AttributeValidationException::class, 'Validation failed for method');
+  });
+
   it('throws when the reflected method does not exist', function (): void {
     $manager = bootManagerWithDefaults();
 

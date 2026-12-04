@@ -64,7 +64,7 @@ final class Blocks extends Singleton {
    */
   protected array $assets = [
     'css' => [],
-    'js'  => [],
+    'js' => [],
   ];
 
   /**
@@ -130,6 +130,7 @@ final class Blocks extends Singleton {
    * Disable the Gutenberg font library.
    *
    * @param array<string,mixed> $settings Block editor settings.
+   *
    * @return array<string,mixed>
    */
   public function disableFontLibrary(array $settings): array {
@@ -142,6 +143,7 @@ final class Blocks extends Singleton {
    * Add the custom block categories used by the theme.
    *
    * @param array<int, array<string,string>> $categories Existing categories.
+   *
    * @return array<int, array<string,string>>
    */
   public function addBlockCategories(array $categories): array {
@@ -154,6 +156,7 @@ final class Blocks extends Singleton {
      */
     $result = Filters::apply('fern:gutenberg:block_categories', $categories);
     $result = is_array($result) ? $result : $categories;
+
     /** @var array<int, array<string, string>> $result */
     return $result;
   }
@@ -168,12 +171,12 @@ final class Blocks extends Singleton {
   public function registerBlocks(): void {
     // Base directory can be altered via filter.
     $basePath = untrailingslashit(
-      Types::getSafeString(
-        Filters::apply(
-          'fern:gutenberg:blocks_base_path',
-          trailingslashit(Fern::getRoot()) . 'App/Blocks'
-        )
-      )
+        Types::getSafeString(
+            Filters::apply(
+                'fern:gutenberg:blocks_base_path',
+                trailingslashit(Fern::getRoot()) . 'App/Blocks',
+            ),
+        ),
     );
 
     /**
@@ -195,31 +198,6 @@ final class Blocks extends Singleton {
     }
   }
 
-  /**
-   * Helper to register a block from its metadata folder.
-   */
-  protected function registerBlockPath(string $dir): void {
-    $jsonPath = trailingslashit($dir) . 'block.json';
-
-    if (!file_exists($jsonPath)) {
-      return;
-    }
-
-    $jsonContent = file_get_contents($jsonPath);
-
-    if ($jsonContent === false) {
-      return;
-    }
-
-    // Fallback: parse JSON and register manually.
-    $settings = json_decode($jsonContent, true, 512, JSON_THROW_ON_ERROR);
-    if (is_array($settings)) {
-      $settings['render_callback'] = [self::class, 'renderBlock'];
-      /** @var array{render_callback: callable} $settings */
-      register_block_type($dir, $settings);
-    }
-  }
-
   /* --------------------------------------------------------------------- */
   /* Render helpers                                                        */
   /* --------------------------------------------------------------------- */
@@ -227,9 +205,8 @@ final class Blocks extends Singleton {
   /**
    * Inject custom CSS class to core/group blocks when rendered.
    *
-   * @param string $html  Rendered HTML.
+   * @param string              $html  Rendered HTML.
    * @param array<string,mixed> $block Block data.
-   * @return string
    */
   public function filterRenderBlock(string $html, array $block): string {
     /**
@@ -271,6 +248,7 @@ final class Blocks extends Singleton {
    * Static helper apps call to register contextual data for a block before it renders.
    *
    * @param array<string,mixed> $data
+   *
    * @return array<string,mixed>
    */
   public static function preRenderBlock(string $name, array $data): array {
@@ -343,44 +321,11 @@ final class Blocks extends Singleton {
   }
 
   /**
-   * Load the manifest from disk or cache.
-   */
-  protected function loadManifest(): void {
-    $cached = get_transient($this->cacheKey);
-
-    if ($cached !== false) {
-      $manifest = is_array($cached) ? $cached : null;
-      /** @var array<string, mixed>|null $manifest */
-      $this->manifest = $manifest;
-
-      return;
-    }
-
-    if (!file_exists($this->manifestPath)) {
-      throw new Exception('Manifest file not found. Has Astro been built?');
-    }
-
-    $manifestContent = file_get_contents($this->manifestPath);
-
-    if ($manifestContent === false) {
-      throw new Exception('Unable to read manifest file.');
-    }
-
-    $decoded = JSON::decode($manifestContent, true);
-    $manifest = is_array($decoded) ? $decoded : null;
-    /** @var array<string, mixed>|null $manifest */
-    $this->manifest = $manifest;
-
-    // Cache for 12 hours.
-    set_transient($this->cacheKey, $this->manifest, 12 * HOUR_IN_SECONDS);
-  }
-
-  /**
    * Add CSS / JS assets for a given block based on the manifest.
    */
   public function addBlockAssets(string $blockName): void {
-    $name     = strtolower($blockName);
-    $path     = '/blocks/' . $name;
+    $name = strtolower($blockName);
+    $path = '/blocks/' . $name;
     $manifest = $this->getManifest();
 
     // Skip if already processed.
@@ -389,9 +334,11 @@ final class Blocks extends Singleton {
     }
 
     $pages = $manifest['pages'] ?? [];
+    $pages = is_array($pages) ? array_change_key_case($pages, CASE_LOWER) : [];
 
-    if (!is_array($pages) || !isset($pages[$path]) || !is_array($pages[$path])) {
+    if (!isset($pages[$path]) || !is_array($pages[$path])) {
       Logger::info('Block not found in manifest: ' . $path);
+
       return;
     }
 
@@ -407,28 +354,6 @@ final class Blocks extends Singleton {
     $scripts = is_array($scripts) ? $scripts : [];
     /** @var array<int, array<string, string>> $scripts */
     $this->extractAssets($scripts, 'js');
-  }
-
-  /**
-   * Extracts external assets of the given type and add them to the list.
-   *
-   * @param array<int, array<string,string>> $items
-   */
-  protected function extractAssets(array $items, string $type): void {
-    // The first element is the shared asset, we skip it.
-    if (count($items) <= 1) {
-      return;
-    }
-
-    array_shift($items);
-
-    foreach ($items as $item) {
-      $key = $type === 'css' ? 'src' : 'value';
-
-      if (($item['type'] ?? '') === 'external' && isset($item[$key])) {
-        $this->addAssets($type, $item[$key]);
-      }
-    }
   }
 
   /* --------------------------------------------------------------------- */
@@ -447,7 +372,7 @@ final class Blocks extends Singleton {
       }
 
       $namespaced = Types::getSafeString($attributes['name']);
-      $parts      = array_map('ucfirst', explode('/', $namespaced));
+      $parts = array_map('ucfirst', explode('/', $namespaced));
 
       return count($parts) === 1 ? $parts[0] : $parts[1];
     }
@@ -458,9 +383,10 @@ final class Blocks extends Singleton {
   /**
    * Hooked on `render_block` to queue assets for blocks actually present on the page.
    *
-   * @param string                      $html  Original HTML.
-   * @param array<string,mixed>         $block Block array.
-   * @return string                     Unchanged HTML.
+   * @param string              $html  Original HTML.
+   * @param array<string,mixed> $block Block array.
+   *
+   * @return string Unchanged HTML.
    */
   public function collectAssetsOnRender(string $html, array $block): string {
     if (Fern::isDev()) {
@@ -495,6 +421,7 @@ final class Blocks extends Singleton {
    * Inject collected CSS/JS URLs into the Timber context so views can enqueue them.
    *
    * @param array<string,mixed> $ctx Existing context.
+   *
    * @return array<string,mixed>
    */
   public function addAssetsToContext(array $ctx): array {
@@ -527,7 +454,7 @@ final class Blocks extends Singleton {
     // Run pre-render hook on-the-fly so consumers can inject extra data.
     $hookAttributes = [
       'blockName' => $blockName,
-      'attrs'     => [
+      'attrs' => [
         'data' => $blockData['data'] ?? [],
       ],
     ];
@@ -556,7 +483,7 @@ final class Blocks extends Singleton {
     $nameAttrs = ['name' => $blockName] + $attrs;
     /** @var array<string, mixed> $nameAttrs */
     $defaultView = ucfirst(self::getBlockName($nameAttrs));
-    $view        = Types::getSafeString(Filters::apply('fern:gutenberg:render_block_view', $defaultView, $blockData));
+    $view = Types::getSafeString(Filters::apply('fern:gutenberg:render_block_view', $defaultView, $blockData));
 
     /** @var string|null $html */
     $html = Filters::apply('fern:gutenberg:render_block_override', null, $defaultView, $blockData);
@@ -573,5 +500,125 @@ final class Blocks extends Singleton {
     $html = Types::getSafeString(Filters::apply('fern:gutenberg:render_block_html', $html, $blockData));
 
     echo $html;
+  }
+
+  /**
+   * Helper to register a block from its metadata folder.
+   */
+  protected function registerBlockPath(string $dir): void {
+    $jsonPath = trailingslashit($dir) . 'block.json';
+
+    if (!file_exists($jsonPath)) {
+      return;
+    }
+
+    $jsonContent = file_get_contents($jsonPath);
+
+    if ($jsonContent === false) {
+      return;
+    }
+
+    // Fallback: parse JSON and register manually.
+    $settings = json_decode($jsonContent, true, 512, JSON_THROW_ON_ERROR);
+
+    if (is_array($settings)) {
+      $settings['render_callback'] = [self::class, 'renderBlock'];
+      /** @var array{render_callback: callable} $settings */
+      register_block_type($dir, $settings);
+    }
+  }
+
+  /**
+   * Load the manifest from disk or cache.
+   */
+  protected function loadManifest(): void {
+    $cached = get_transient($this->cacheKey);
+
+    if ($cached !== false) {
+      $manifest = is_array($cached) ? $cached : null;
+      /** @var array<string, mixed>|null $manifest */
+      $this->manifest = $manifest;
+
+      return;
+    }
+
+    if (!file_exists($this->manifestPath)) {
+      throw new Exception('Manifest file not found. Has Astro been built?');
+    }
+
+    $manifestContent = file_get_contents($this->manifestPath);
+
+    if ($manifestContent === false) {
+      throw new Exception('Unable to read manifest file.');
+    }
+
+    $decoded = JSON::decode($manifestContent, true);
+    $manifest = is_array($decoded) ? $decoded : null;
+    /** @var array<string, mixed>|null $manifest */
+    $this->manifest = $manifest;
+
+    // Cache for 12 hours.
+    set_transient($this->cacheKey, $this->manifest, 12 * HOUR_IN_SECONDS);
+  }
+
+  /**
+   * Extracts external assets of the given type and add them to the list, leaving out the shared ones.
+   *
+   * @param array<int, array<string,string>> $items
+   */
+  protected function extractAssets(array $items, string $type): void {
+    $shared = $this->sharedAssets($type);
+
+    foreach ($this->externalAssets($items, $type) as $url) {
+      if (!in_array($url, $shared, true)) {
+        $this->addAssets($type, $url);
+      }
+    }
+  }
+
+  /**
+   * The external asset URLs of the given type in a list of manifest entries.
+   *
+   * @param array<mixed> $items
+   *
+   * @return array<string>
+   */
+  private function externalAssets(array $items, string $type): array {
+    $key = $type === 'css' ? 'src' : 'value';
+    $urls = [];
+
+    foreach ($items as $item) {
+      if (is_array($item) && ($item['type'] ?? '') === 'external' && isset($item[$key]) && is_string($item[$key])) {
+        $urls[] = $item[$key];
+      }
+    }
+
+    return $urls;
+  }
+
+  /**
+   * The external assets of the given type that every block page of the manifest loads (the shared bundle). None
+   * while fewer than two block pages load such assets, since nothing tells them apart then.
+   *
+   * @return array<string>
+   */
+  private function sharedAssets(string $type): array {
+    $pages = $this->getManifest()['pages'] ?? [];
+    $lists = [];
+
+    foreach (is_array($pages) ? $pages : [] as $path => $page) {
+      if (!is_array($page) || !str_starts_with((string) $path, '/blocks/')) {
+        continue;
+      }
+
+      $entries = $page[$type === 'css' ? 'styles' : 'scripts'] ?? [];
+      $urls = $this->externalAssets(is_array($entries) ? $entries : [], $type);
+
+      if ($urls !== []) {
+        $lists[] = $urls;
+      }
+    }
+
+    return count($lists) > 1 ? array_values(array_intersect(...$lists)) : [];
   }
 }

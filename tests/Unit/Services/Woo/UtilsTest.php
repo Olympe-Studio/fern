@@ -111,3 +111,18 @@ describe('formatPrice currency symbol decoding', function (): void {
     expect(Utils::formatPrice(5))->toBe('£5.00');
   });
 });
+
+describe('formatAmount', function (): void {
+  it('formats a zero or missing amount as zero, where formatPrice reads it as no price', function (int|float|string|null $amount): void {
+    stubWooPriceFunctions();
+
+    expect(Utils::formatAmount($amount))->toBe('$0.00');
+  })->with([0, 0.0, '', null]);
+
+  it('formats other amounts as formatPrice does', function (): void {
+    stubWooPriceFunctions();
+
+    expect(Utils::formatAmount(1234.5))->toBe(Utils::formatPrice(1234.5))
+      ->and(Utils::formatAmount(-5))->toBe('-$5.00');
+  });
+});

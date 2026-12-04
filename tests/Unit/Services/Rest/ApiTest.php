@@ -189,6 +189,29 @@ describe('permission callback', function (): void {
 
     expect($permission(new WP_REST_Request()))->toBeFalse();
   });
+
+  it('hands a WP_Error refusal back to WordPress when useFernReply is off', function (): void {
+    $error = new WP_Error('rest_forbidden', 'Sorry', ['status' => 401]);
+    API::config(['useFernReply' => false]);
+    API::get('/guarded', fn (): int => 1, fn (): WP_Error => $error);
+
+    $permission = fernRestPermissionCallback();
+
+    expect($permission(new WP_REST_Request()))->toBe($error);
+  });
+
+  it('reads a non-boolean permission result by its truthiness', function (mixed $result, bool $allowed): void {
+    API::config(['useFernReply' => false]);
+    API::get('/guarded', fn (): int => 1, fn (): mixed => $result);
+
+    $permission = fernRestPermissionCallback();
+
+    expect($permission(new WP_REST_Request()))->toBe($allowed);
+  })->with([
+    'one' => [1, true],
+    'zero' => [0, false],
+    'null' => [null, false],
+  ]);
 });
 
 describe('fern reply termination (useFernReply on)', function (): void {
@@ -222,6 +245,24 @@ describe('fern reply termination (useFernReply on)', function (): void {
     try {
       $permission(new WP_REST_Request());
     } catch (Throwable) {
+      // Reply::send() reached the has_been_sent action, immediately before exit().
+    }
+    $output = (string) ob_get_clean();
+
+    expect($output)->toContain('Forbidden')->toContain('403');
+  });
+
+  it('emits a 403 fern reply when the permission callback returns a WP_Error and useFernReply is on', function (): void {
+    API::config(['useFernReply' => true]);
+    API::get('/locked', fn (): int => 1, fn (): WP_Error => new WP_Error('rest_forbidden', 'Sorry', ['status' => 401]));
+
+    $permission = fernRestPermissionCallback();
+
+    ob_start();
+
+    try {
+      $permission(new WP_REST_Request());
+    } catch (RuntimeException) {
       // Reply::send() reached the has_been_sent action, immediately before exit().
     }
     $output = (string) ob_get_clean();

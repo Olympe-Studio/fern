@@ -1,5 +1,7 @@
 <?php declare(strict_types=1);
 
+use Brain\Monkey;
+use Brain\Monkey\Functions;
 use Fern\Core\Utils\Types;
 
 mutates(Types::class);
@@ -20,15 +22,15 @@ describe('getSafeWpValue', function (): void {
 
   it('maps WordPress empty states to null', function (): void {
     expect(Types::getSafeWpValue(false))->toBeNull()
-      ->and(Types::getSafeWpValue(''))->toBeNull()
-      ->and(Types::getSafeWpValue(null))->toBeNull()
-      ->and(Types::getSafeWpValue([]))->toBeNull();
+        ->and(Types::getSafeWpValue(''))->toBeNull()
+        ->and(Types::getSafeWpValue(null))->toBeNull()
+        ->and(Types::getSafeWpValue([]))->toBeNull();
   });
 
   it('treats the literal strings null/false/undefined as null, case-insensitively', function (): void {
     expect(Types::getSafeWpValue('null'))->toBeNull()
-      ->and(Types::getSafeWpValue('FALSE'))->toBeNull()
-      ->and(Types::getSafeWpValue('Undefined'))->toBeNull();
+        ->and(Types::getSafeWpValue('FALSE'))->toBeNull()
+        ->and(Types::getSafeWpValue('Undefined'))->toBeNull();
   });
 
   it('does not treat the literal string "true" as empty', function (): void {
@@ -37,8 +39,8 @@ describe('getSafeWpValue', function (): void {
 
   it('returns real scalar and array values untouched', function (): void {
     expect(Types::getSafeWpValue('hello'))->toBe('hello')
-      ->and(Types::getSafeWpValue(0))->toBe(0)
-      ->and(Types::getSafeWpValue(['a' => 1]))->toBe(['a' => 1]);
+        ->and(Types::getSafeWpValue(0))->toBe(0)
+        ->and(Types::getSafeWpValue(['a' => 1]))->toBe(['a' => 1]);
   });
 });
 
@@ -68,6 +70,16 @@ describe('getSafeInt', function (): void {
     'null' => [null, 0],
     'array falls through to zero' => [['x'], 0],
   ]);
+
+  it('returns zero for a float no int can hold', function (float $in): void {
+    expect(Types::getSafeInt($in))->toBe(0);
+  })->with([
+    'too large' => [1e20],
+    'too small' => [-1e20],
+    'NAN' => [NAN],
+    'INF' => [INF],
+    'minus INF' => [-INF],
+  ]);
 });
 
 describe('getSafeString', function (): void {
@@ -94,7 +106,7 @@ describe('getSafeString', function (): void {
 
   it('returns empty string for non-stringable objects and arrays', function (): void {
     expect(Types::getSafeString(new stdClass()))->toBe('')
-      ->and(Types::getSafeString([1, 2]))->toBe('');
+        ->and(Types::getSafeString([1, 2]))->toBe('');
   });
 });
 
@@ -109,10 +121,10 @@ describe('getSafeBool', function (): void {
 
   it('coerces non-strings with native boolean rules', function (): void {
     expect(Types::getSafeBool(1))->toBeTrue()
-      ->and(Types::getSafeBool(0))->toBeFalse()
-      ->and(Types::getSafeBool(null))->toBeFalse()
-      ->and(Types::getSafeBool([]))->toBeFalse()
-      ->and(Types::getSafeBool(['x']))->toBeTrue();
+        ->and(Types::getSafeBool(0))->toBeFalse()
+        ->and(Types::getSafeBool(null))->toBeFalse()
+        ->and(Types::getSafeBool([]))->toBeFalse()
+        ->and(Types::getSafeBool(['x']))->toBeTrue();
   });
 });
 
@@ -127,7 +139,7 @@ describe('getSafeArray', function (): void {
 
   it('wraps a non-array scalar into a single-element array', function (): void {
     expect(Types::getSafeArray('x'))->toBe(['x'])
-      ->and(Types::getSafeArray(5))->toBe([5]);
+        ->and(Types::getSafeArray(5))->toBe([5]);
   });
 });
 
@@ -138,8 +150,8 @@ describe('getSafeEmail', function (): void {
 
   it('returns empty string for invalid emails', function (): void {
     expect(Types::getSafeEmail('nope'))->toBe('')
-      ->and(Types::getSafeEmail(''))->toBe('')
-      ->and(Types::getSafeEmail(42))->toBe('');
+        ->and(Types::getSafeEmail(''))->toBe('')
+        ->and(Types::getSafeEmail(42))->toBe('');
   });
 });
 
@@ -150,19 +162,34 @@ describe('getSafeUrl', function (): void {
 
   it('returns empty string for invalid urls', function (): void {
     expect(Types::getSafeUrl('not a url'))->toBe('')
-      ->and(Types::getSafeUrl(''))->toBe('');
+        ->and(Types::getSafeUrl(''))->toBe('');
   });
 });
 
 describe('getSafeSlug', function (): void {
+  beforeEach(function (): void {
+    Monkey\setUp();
+    Functions\when('remove_accents')->returnArg();
+  });
+
+  afterEach(function (): void {
+    Monkey\tearDown();
+  });
+
   it('builds a url-friendly slug', function (string $in, string $out): void {
     expect(Types::getSafeSlug($in))->toBe($out);
   })->with([
-    'accents and punctuation' => ['  Héllo World! ## ', 'hllo-world'],
+    'punctuation' => ['  Hello World! ## ', 'hello-world'],
     'already a slug' => ['Already-Slug', 'already-slug'],
     'collapses whitespace' => ['multiple   spaces', 'multiple-spaces'],
     'collapses mixed separators' => ['a - b', 'a-b'],
   ]);
+
+  it('keeps accented letters as their base letter instead of dropping them', function (): void {
+    Functions\when('remove_accents')->alias(fn (string $text): string => strtr($text, ['é' => 'e', 'è' => 'e']));
+
+    expect(Types::getSafeSlug('Café crème'))->toBe('cafe-creme');
+  });
 
   it('returns empty string when nothing survives sanitisation', function (): void {
     expect(Types::getSafeSlug('***'))->toBe('');
@@ -172,13 +199,13 @@ describe('getSafeSlug', function (): void {
     $GLOBALS['__fern_preg_replace_null_for'] = '/[^a-zA-Z0-9\s-]/';
 
     expect(fn (): string => Types::getSafeSlug('hello'))
-      ->toThrow(RuntimeException::class, 'Failed to process string for slug');
+        ->toThrow(RuntimeException::class, 'Failed to process string for slug');
   });
 
   it('throws when separator collapsing yields null', function (): void {
     $GLOBALS['__fern_preg_replace_null_for'] = '/[\s-]+/';
 
     expect(fn (): string => Types::getSafeSlug('hello world'))
-      ->toThrow(RuntimeException::class, 'Failed to process string for slug');
+        ->toThrow(RuntimeException::class, 'Failed to process string for slug');
   });
 });

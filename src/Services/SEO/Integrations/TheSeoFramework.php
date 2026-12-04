@@ -16,7 +16,7 @@ class TheSeoFramework implements SEOIntegration {
       ob_start();
       $tsf = tsf();
       // title is not included in the meta tags
-      echo '<title>' . html_entity_decode(Types::getSafeString(\The_SEO_Framework\Front\Title::set_document_title()), ENT_QUOTES | ENT_HTML5, 'UTF-8') . '</title>';
+      echo '<title>' . Types::getSafeString(\The_SEO_Framework\Front\Title::set_document_title()) . '</title>';
 
       if (is_object($tsf) && method_exists($tsf, 'print_seo_meta_tags')) {
         $tsf->print_seo_meta_tags();

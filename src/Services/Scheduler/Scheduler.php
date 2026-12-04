@@ -43,7 +43,7 @@ class Scheduler extends Singleton {
    * @throws SchedulerParsingError
    */
   public static function createSchedule(string $str): void {
-    if (in_array($str, ['hourly', 'twicedaily', 'daily'], true)) {
+    if (in_array($str, ['hourly', 'twicedaily', 'daily', 'weekly'], true)) {
       return;
     }
 
@@ -83,11 +83,17 @@ class Scheduler extends Singleton {
       throw new InvalidArgumentException('Task name cannot be empty');
     }
 
-    if (wp_next_scheduled($taskName) === false) {
+    $scheduledInterval = wp_get_schedule($taskName, $args);
+
+    if ($scheduledInterval !== false && $scheduledInterval !== $interval) {
+      wp_clear_scheduled_hook($taskName, $args);
+    }
+
+    if ($scheduledInterval !== $interval) {
       wp_schedule_event($startAt, $interval, $taskName, $args);
     }
 
-    Events::on($taskName, $callback, 10, 1);
+    Events::on($taskName, $callback, 10, max(1, count($args)));
     $task = new Task($taskName, $interval, $callback, $args, $startAt);
     self::$tasks[$taskName] = $task;
 
@@ -118,17 +124,17 @@ class Scheduler extends Singleton {
       throw new InvalidArgumentException('Task name must be a non-empty string');
     }
 
-    $unscheduled = false;
+    $args = isset(self::$tasks[$taskName]) ? self::$tasks[$taskName]->getArgs() : [];
 
     if ($when === -1) {
-      $when = wp_next_scheduled($taskName);
+      $when = wp_next_scheduled($taskName, $args);
 
       if ($when === false) {
         return false;
       }
     }
 
-    $unscheduled = wp_unschedule_event($when, $taskName);
+    $unscheduled = wp_unschedule_event($when, $taskName, $args);
 
     if ($unscheduled) {
       Events::removeHandlers($taskName);

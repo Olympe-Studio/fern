@@ -62,7 +62,11 @@ class Types {
       return $value;
     }
 
-    if (is_float($value) || is_string($value) || is_bool($value) || $value === null) {
+    if (is_float($value)) {
+      return is_finite($value) && $value >= PHP_INT_MIN && $value < PHP_INT_MAX ? (int) $value : 0;
+    }
+
+    if (is_string($value) || is_bool($value) || $value === null) {
       return (int) ($value ?? 0);
     }
 
@@ -138,7 +142,7 @@ class Types {
    * @throws RuntimeException If preg_replace returns null
    */
   public static function getSafeSlug(mixed $value): string {
-    $string = self::getSafeString($value);
+    $string = remove_accents(self::getSafeString($value));
 
     $withoutSpecialChars = preg_replace('/[^a-zA-Z0-9\s-]/', '', $string);
 

@@ -49,13 +49,14 @@ describe('TheSeoFramework::getHelmet', function (): void {
     $GLOBALS['__tsf_instance']->emit = '<meta name="description" content="tsf">';
 
     expect(TheSeoFramework::getHelmet())
-      ->toBe('<title>My Page Title</title><meta name="description" content="tsf">');
+        ->toBe('<title>My Page Title</title><meta name="description" content="tsf">');
   });
 
-  it('html-entity-decodes the document title', function (): void {
-    TsfTitle::$title = 'Tom &amp; Jerry &#8211; Home';
+  it('keeps the escaped document title so markup in a title stays text', function (): void {
+    TsfTitle::$title = 'Tom &amp; Jerry &lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;';
 
-    expect(TheSeoFramework::getHelmet())->toBe('<title>Tom & Jerry – Home</title>');
+    expect(TheSeoFramework::getHelmet())
+        ->toBe('<title>Tom &amp; Jerry &lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;</title>');
   });
 
   it('emits only the title tag when print_seo_meta_tags echoes nothing', function (): void {
