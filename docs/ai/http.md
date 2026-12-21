@@ -202,7 +202,7 @@ ex: `$files=File::getAllFromCurrentRequest()`
 sig: `upload(?str $path=null): void`
 desc: Upload to WP uploads dir
 params: path:str:opt:subdirectory
-throws: FileHandlingError:on validation/upload fail
+throws: FileHandlingError:on validation/upload fail, or file not from an HTTP upload (is_uploaded_file; POST, PUT and PATCH multipart pass)
 ex: `$file->upload('avatars/2024')`
 ---
 ## isFileExtensionAllowed

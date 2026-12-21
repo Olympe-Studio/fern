@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Fern\Core\Logger;
 
+use Fern\Core\Config;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
+use Fern\Core\Utils\Types;
 use JsonException;
 use RuntimeException;
 use Stringable;
@@ -14,13 +16,19 @@ use Throwable;
 /**
  * Simple WordPress File Logger
  *
- * Logs messages to WordPress debug.log or custom log files
+ * Logs messages to WordPress debug.log or custom log files. Messages under the `core.logger.level` config (WARNING in
+ * production, DEBUG in development by default) are not written.
  */
 class Logger extends Singleton {
   /**
    * Default log file name
    */
   private const DEFAULT_LOG_FILE = 'debug.log';
+
+  /**
+   * Severity of each level, from the least to the most severe
+   */
+  private const LEVELS = ['DEBUG' => 0, 'INFO' => 1, 'WARNING' => 2, 'ERROR' => 3];
 
   /**
    * Log file path
@@ -133,7 +141,7 @@ class Logger extends Singleton {
       ? dirname($path)
       : rtrim($path, '/');
 
-    if (!is_dir($path) && !mkdir($path, 0777, true) && !is_dir($path)) {
+    if (!is_dir($path) && !mkdir($path, 0750, true) && !is_dir($path)) {
       // @codeCoverageIgnoreStart
       // Defensive: only reached on a genuine mkdir failure (permissions/race).
       throw new RuntimeException(
@@ -183,14 +191,24 @@ class Logger extends Singleton {
   }
 
   /**
+   * The severity under which messages are not written: the `core.logger.level` config (debug, info, warning or
+   * error), else DEBUG in development and WARNING otherwise.
+   */
+  private static function minimumSeverity(): int {
+    $level = strtoupper(Types::getSafeString(Config::get('core.logger.level')));
+
+    return self::LEVELS[$level] ?? (Fern::isDev() ? self::LEVELS['DEBUG'] : self::LEVELS['WARNING']);
+  }
+
+  /**
    * Main logging function
    *
-   * @param string $level      Log level
-   * @param string $message    Message to log
-   * @param mixed  ...$context Additional context data
+   * @param 'DEBUG'|'INFO'|'WARNING'|'ERROR' $level      Log level
+   * @param string                           $message    Message to log
+   * @param mixed                            ...$context Additional context data
    */
   private static function log(string $level, string $message, mixed ...$context): void {
-    if ($message === '') {
+    if ($message === '' || self::LEVELS[$level] < self::minimumSeverity()) {
       return;
     }
 

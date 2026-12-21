@@ -61,6 +61,39 @@ if (!class_exists('WC_Discounts')) {
 }
 
 /**
+ * In-memory WooCommerce session: a guest has no session until something starts
+ * it, as with WC_Session_Handler.
+ */
+if (!class_exists('WC_Session')) {
+  abstract class WC_Session {}
+}
+
+if (!class_exists('WC_Session_Handler')) {
+  class WC_Session_Handler extends WC_Session {
+    /** @var array<string, mixed> */
+    public array $data = [];
+
+    public function __construct(public bool $started = true) {}
+
+    public function get(string $key, mixed $default = null): mixed {
+      return $this->data[$key] ?? $default;
+    }
+
+    public function set(string $key, mixed $value): void {
+      $this->data[$key] = $value;
+    }
+
+    public function has_session(): bool {
+      return $this->started;
+    }
+
+    public function set_customer_session_cookie(bool $set): void {
+      $this->started = $set;
+    }
+  }
+}
+
+/**
  * Interface exposing set_session so a Mockery cart can report it through
  * method_exists() (Mockery only defines real methods for declared members).
  */
@@ -1496,6 +1529,88 @@ describe('applyCoupon', function (): void {
 
     expect($reply->toArray()['status'])->toBe(400)
       ->and($reply->getBody()['success'])->toBeFalse();
+  });
+});
+
+/**
+ * Posts each code to applyCoupon() in turn, as one WooCommerce session, and returns the reply statuses.
+ *
+ * @param list<string> $codes
+ *
+ * @return list<int>
+ */
+function postCoupons(CartActionsHost $host, array $codes): array {
+  return array_map(static fn (string $code): int => $host->applyCoupon(wooMakeRequest(['coupon' => $code]))->toArray()['status'], $codes);
+}
+
+/**
+ * Stubs WC() with the session and a cart that refuses every code but 'valid'.
+ */
+function couponCart(WC_Session_Handler $session): Mockery\MockInterface {
+  $cart = emptyCalculableCart();
+  $cart->shouldReceive('get_applied_coupons')->andReturn([]);
+  $cart->shouldReceive('apply_coupon')->andReturnUsing(static fn (string $code): bool => $code === 'valid');
+  stubWcWithCart($cart);
+  WC()->session = $session;
+
+  return $cart;
+}
+
+describe('applyCoupon attempt limit', function (): void {
+  beforeEach(function (): void {
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $value);
+    Functions\when('wc_format_coupon_code')->alias(static fn (mixed $code): string => strtolower(trim((string) $code)));
+  });
+
+  it('refuses an 11th wrong code within 10 minutes with 429, without trying it', function (): void {
+    $cart = couponCart(new WC_Session_Handler());
+    $host = cartHost();
+
+    $statuses = postCoupons($host, array_map(static fn (int $i): string => "nope{$i}", range(1, 10)));
+    $reply = $host->applyCoupon(wooMakeRequest(['coupon' => 'valid']));
+
+    expect($statuses)->toBe(array_fill(0, 10, 400))
+      ->and($reply->toArray()['status'])->toBe(429)
+      ->and($reply->getBody())->toBe(['success' => false, 'message' => 'Too many coupon attempts. Please try again later.']);
+    $cart->shouldNotHaveReceived('apply_coupon', ['valid']);
+  });
+
+  it('forgets the wrong codes tried more than 10 minutes ago', function (): void {
+    $session = new WC_Session_Handler();
+    $session->set('fern_coupon_failures', array_fill(0, 10, time() - 601));
+    couponCart($session);
+
+    expect(postCoupons(cartHost(), ['valid']))->toBe([200]);
+  });
+
+  it('takes its limit and window from filters, a limit of 0 turning it off', function (int $limit, int $window, array $expected): void {
+    $filtered = ['fern:woo:coupon_attempt_limit' => $limit, 'fern:woo:coupon_attempt_window' => $window];
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $filtered[$hook] ?? $value);
+    $session = new WC_Session_Handler();
+    $session->set('fern_coupon_failures', [time() - 601]);
+    couponCart($session);
+
+    expect(postCoupons(cartHost(), ['nope1', 'nope2', 'valid']))->toBe($expected);
+  })->with([
+    '2 per 10 minutes' => [2, 600, [400, 400, 429]],
+    '2 per hour' => [2, 3600, [400, 429, 429]],
+    'off' => [0, 600, [400, 400, 200]],
+  ]);
+
+  it('counts only the codes WooCommerce refused', function (): void {
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value = null) => $hook === 'fern:woo:coupon_attempt_limit' ? 1 : $value);
+    couponCart(new WC_Session_Handler());
+
+    expect(postCoupons(cartHost(), ['valid', 'valid', 'valid', 'nope', 'valid']))->toBe([200, 200, 200, 400, 429]);
+  });
+
+  it('starts the session of a guest who has none, so the count outlives the request', function (): void {
+    $session = new WC_Session_Handler(started: false);
+    couponCart($session);
+
+    postCoupons(cartHost(), ['nope']);
+
+    expect($session->has_session())->toBeTrue();
   });
 });
 

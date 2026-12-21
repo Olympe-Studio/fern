@@ -67,6 +67,7 @@ desc: Refresh cart from server
 
 ### applyCoupon
 sig: `applyCoupon(code:str):Promise`
+notes: 10 wrong codes per WC session per 10 min, then 429 `errors.too_many_coupon_attempts` without trying; filters `fern:woo:coupon_attempt_limit` (int, 0=off), `fern:woo:coupon_attempt_window` (seconds); only refused codes count
 
 ### removeCoupon
 sig: `removeCoupon(code:str):Promise`

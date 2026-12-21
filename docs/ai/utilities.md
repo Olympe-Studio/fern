@@ -67,3 +67,10 @@ notes: Uses native json_validate() in PHP 8.3+
 sig: `static pretty(mixed $data): str|false`
 desc: Encode with formatting
 ret: str:formatted JSON
+---
+## Logger
+sig: `class Logger extends Singleton` (Fern\Core\Logger)
+methods: `static error|warning|info|debug(str|Stringable $msg, mixed ...$context): void`, `static useLogger(?str $file=null): void`
+desc: Appends `[time - LEVEL]: msg Context: {json}` to debug.log in dirname(WP_DEBUG_LOG) or <root>/logs (folder created 0750)
+config: `core.logger.level` debug|info|warning|error; default WARNING in prod, DEBUG when Fern::isDev(); lower levels not written
+ex: `Logger::warning('Stock low',['sku'=>$sku])`

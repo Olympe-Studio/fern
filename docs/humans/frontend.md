@@ -495,6 +495,20 @@ if (error) {
 }
 ```
 
+A WooCommerce session may try 10 wrong codes per 10 minutes. Past that, `applyCoupon` answers
+429 with the message "Too many coupon attempts. Please try again later." (key
+`errors.too_many_coupon_attempts` of `fern:woo:texts`) without trying the code. Only codes
+WooCommerce refused count. Set the limit with the `fern:woo:coupon_attempt_limit` filter
+(`0` turns it off) and the window in seconds with `fern:woo:coupon_attempt_window`:
+
+```php
+add_filter('fern:woo:coupon_attempt_limit', fn () => 5);
+add_filter('fern:woo:coupon_attempt_window', fn () => HOUR_IN_SECONDS);
+```
+
+The count lives in the WooCommerce session (a guest's session starts at the first wrong code), so
+a client that drops its cookies starts over: limit per IP address at the proxy or firewall too.
+
 ### removeCoupon
 
 Remove an applied coupon.

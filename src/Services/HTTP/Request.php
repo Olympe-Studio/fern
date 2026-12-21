@@ -728,12 +728,13 @@ class Request extends Singleton {
   }
 
   /**
-   * Determine if the current request is a sitemap.
+   * Determine if the current request is a sitemap, from the path of its URL only (never its query string).
    */
   public function isSitemap(): bool {
-    $url = basename($this->getUrl());
+    $path = parse_url($this->requestedUri, PHP_URL_PATH);
+    $file = basename(is_string($path) ? $path : '');
 
-    return str_contains($url, 'sitemap') && str_ends_with($url, '.xml');
+    return str_contains($file, 'sitemap') && str_ends_with($file, '.xml');
   }
 
   /**

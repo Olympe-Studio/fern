@@ -3,6 +3,8 @@
 use Brain\Monkey\Functions;
 use Fern\Core\CLI\FernControllerCommand;
 use Fern\Core\Config;
+use Fern\Core\Services\Actions\Action;
+use Fern\Core\Services\HTTP\Request;
 
 if (!class_exists('WP_CLI')) {
   /**
@@ -166,6 +168,27 @@ describe('create happy path', function (): void {
       ->and($contents)->not->toContain('id_or_post_type_or_taxonomy')
       ->and(WP_CLI::$success)->toHaveCount(1)
       ->and(WP_CLI::$success[0])->toContain('Controller Gallery created successfully');
+  });
+
+  it('writes an example action that sends the greeting back as JSON, never inside HTML', function (): void {
+    $this->cliRoot = makeCliRoot();
+    (new FernControllerCommand())->create(['Greeter', 'greeter'], ['subdir' => 'GeneratedGreeting']);
+    require $this->cliRoot . '/App/Controllers/GeneratedGreeting/GreeterController.php';
+
+    $action = Mockery::mock(Action::class);
+    $action->shouldReceive('get')->with('greeting')->andReturn('<img src=x onerror=alert(1)>');
+    $request = new class($action) extends Request {
+      public function __construct(private Action $stubAction) {}
+
+      public function getAction(): Action {
+        return $this->stubAction;
+      }
+    };
+
+    $reply = \App\Controllers\GeneratedGreeting\GreeterController::getInstance()->sayHelloWorld($request);
+
+    expect($reply->getContentType())->toBe('application/json')
+      ->and($reply->getBody())->toBe(['message' => 'Hello, <img src=x onerror=alert(1)>!']);
   });
 
   it('strips a Controller suffix from the supplied name via cleanControllerName', function (): void {

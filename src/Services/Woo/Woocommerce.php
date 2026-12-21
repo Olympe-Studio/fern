@@ -371,6 +371,7 @@ class Woocommerce {
         'maximum_quantity' => __('Maximum quantity exceeded.', 'woocommerce'),
         'invalid_order' => __('Invalid order.', 'woocommerce'),
         'invalid_coupon' => __('Invalid coupon.', 'woocommerce'),
+        'too_many_coupon_attempts' => __('Too many coupon attempts. Please try again later.', 'fern'),
       ],
       'success' => [
         'order_received' => __('Thank you. Your order has been received.', 'woocommerce'),

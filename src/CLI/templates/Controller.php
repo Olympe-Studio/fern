@@ -25,6 +25,8 @@ class NameController extends Singleton implements Controller {
   /**
    * An exemple of an action that say Hello World.
    *
+   * The reply is JSON: never put what the visitor sent into an HTML reply.
+   *
    * @param Request $request The request
    *
    * @see https://fern.dev/actions
@@ -33,7 +35,7 @@ class NameController extends Singleton implements Controller {
     $action = $request->getAction();
     $greeting = Types::getSafeString($action->get('greeting'));
 
-    return new Reply(200, "Hello, {$greeting}!");
+    return new Reply(200, ['message' => "Hello, {$greeting}!"]);
   }
 
   /**

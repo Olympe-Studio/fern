@@ -47,7 +47,7 @@ Creates: `src/App/Controllers/[Subdir/]<Name>Controller.php`
 - `_404` - not found
 
 ### templates
-Full (default): includes example actions + RequireCapabilities
+Full (default): includes example actions + RequireCapabilities; sayHelloWorld replies JSON `{message:"Hello, <greeting>!"}`
 Light (--light): minimal handle() only
 
 ### notes

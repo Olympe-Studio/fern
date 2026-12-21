@@ -697,6 +697,22 @@ describe('sitemap detection', function (): void {
 
     expect(makeRequest(['home_url' => 'https://example.test'])->isSitemap())->toBeFalse();
   });
+
+  it('ignores a query string that names a sitemap', function (string $uri): void {
+    $_SERVER['REQUEST_URI'] = $uri;
+
+    expect(makeRequest(['home_url' => 'https://example.test'])->isSitemap())->toBeFalse();
+  })->with([
+    'param value' => ['/en/author/jane/?x=sitemap.xml'],
+    'param path' => ['/en/author/jane/?x=/a/sitemap.xml'],
+    'fragment' => ['/en/author/jane/#sitemap.xml'],
+  ]);
+
+  it('detects a sitemap path that carries a query string', function (): void {
+    $_SERVER['REQUEST_URI'] = '/en/sitemap.xml?page=2';
+
+    expect(makeRequest(['home_url' => 'https://example.test'])->isSitemap())->toBeTrue();
+  });
 });
 
 describe('getAction delegation', function (): void {

@@ -59,6 +59,7 @@ use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
+use Fern\Core\Utils\Types;
 
 class ProductController extends Singleton implements Controller {
     public static string $handle = 'product';
@@ -69,8 +70,8 @@ class ProductController extends Singleton implements Controller {
 
     public function sayHelloWorld(Request $request): Reply {
         $action = $request->getAction();
-        $greeting = $action->get('greeting');
-        return new Reply(200, "Hello, {$greeting}!");
+        $greeting = Types::getSafeString($action->get('greeting'));
+        return new Reply(200, ['message' => "Hello, {$greeting}!"]);
     }
 
     #[RequireCapabilities(['manage_options'])]
@@ -198,6 +199,7 @@ use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
+use Fern\Core\Utils\Types;
 
 class NameController extends Singleton implements Controller {
     public static string $handle = 'handle';
@@ -206,11 +208,11 @@ class NameController extends Singleton implements Controller {
         return new Reply(200, Views::render('Name', []));
     }
 
-    // Example action
+    // Example action: answers JSON, never puts the visitor's input into HTML
     public function sayHelloWorld(Request $request): Reply {
         $action = $request->getAction();
-        $greeting = $action->get('greeting');
-        return new Reply(200, "Hello, {$greeting}!");
+        $greeting = Types::getSafeString($action->get('greeting'));
+        return new Reply(200, ['message' => "Hello, {$greeting}!"]);
     }
 
     // Example protected action

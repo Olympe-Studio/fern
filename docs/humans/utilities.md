@@ -1,10 +1,10 @@
 # Utilities
 
-> Helper classes for caching and JSON operations
+> Helper classes for caching, JSON operations and logging
 
 ## Overview
 
-Fern provides two utility classes: `Cache` for in-memory and persistent caching with expiration, and `JSON` for safe JSON encoding/decoding with modern PHP features.
+Fern provides three utility classes: `Cache` for in-memory and persistent caching with expiration, `JSON` for safe JSON encoding/decoding with modern PHP features, and `Logger` for log files.
 
 ---
 
@@ -445,6 +445,39 @@ try {
 } catch (JsonException $e) {
     throw new \RuntimeException('Invalid config file: ' . $e->getMessage());
 }
+```
+
+---
+
+## Logger
+
+`Fern\Core\Logger\Logger` writes one line per message to `debug.log` in the folder of
+`WP_DEBUG_LOG` when it names a file or folder, else in `<root>/logs`. Fern creates that
+folder with mode `0750`.
+
+```php
+use Fern\Core\Logger\Logger;
+
+Logger::error('Payment refused', ['order' => $orderId]);
+Logger::warning('Stock low', ['sku' => $sku]);
+Logger::info('Feed imported');
+Logger::debug('Raw response', $body);
+
+Logger::useLogger('analytics.log'); // next messages go to logs/analytics.log
+Logger::useLogger();                // back to debug.log
+```
+
+Messages under the minimum level are not written. It is `WARNING` in production and `DEBUG`
+in development (`Fern::isDev()`); set it with `core.logger.level` (`debug`, `info`, `warning`
+or `error`):
+
+```php
+Fern::defineConfig([
+    'root' => __DIR__,
+    'core' => [
+        'logger' => ['level' => 'info'],
+    ],
+]);
 ```
 
 ---

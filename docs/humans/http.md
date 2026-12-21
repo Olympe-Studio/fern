@@ -921,6 +921,7 @@ $file->upload('documents');
 
 **Security Checks:**
 - File extension validation against blocklist
+- The file must come from an HTTP upload (`is_uploaded_file()`): a `File` built by hand around a file already on the server is refused. Multipart bodies sent with `PUT` or `PATCH` pass, PHP registers their files as uploads too
 - MIME type validation
 - WordPress upload permissions
 

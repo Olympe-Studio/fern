@@ -2,6 +2,7 @@
 
 use Brain\Monkey\Functions;
 use Fern\Core\Config;
+use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
 
 if (!defined('WP_DEBUG_LOG')) {
@@ -18,6 +19,10 @@ function readLog(string $fileName = 'debug.log'): string {
   return is_file($path) ? (string) file_get_contents($path) : '';
 }
 
+function setDev(bool $isDev): void {
+  (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, $isDev);
+}
+
 function clearLogs(): void {
   $dir = loggerTempDir();
 
@@ -32,6 +37,7 @@ function clearLogs(): void {
 
 beforeEach(function (): void {
   Functions\when('current_time')->justReturn('2026-06-02 10:00:00');
+  setDev(true);
   Logger::useLogger('default');
   clearLogs();
 });
@@ -58,6 +64,43 @@ describe('log levels', function (): void {
 
     expect(readLog())->toBe('');
   });
+});
+
+describe('minimum level', function (): void {
+  it('writes only warnings and errors in production by default', function (): void {
+    setDev(false);
+
+    Logger::debug('a debug');
+    Logger::info('an info');
+    Logger::warning('a warning');
+    Logger::error('an error');
+
+    expect(readLog())->toBe("[2026-06-02 10:00:00 - WARNING]: a warning\n[2026-06-02 10:00:00 - ERROR]: an error\n");
+  });
+
+  it('writes every level in development by default', function (): void {
+    Logger::debug('a debug');
+
+    expect(readLog())->toBe("[2026-06-02 10:00:00 - DEBUG]: a debug\n");
+  });
+
+  it('takes the minimum level from the core.logger.level config, whatever its case', function (bool $isDev, string $level, array $written): void {
+    setDev($isDev);
+    Config::getInstance()->setConfig(['core' => ['logger' => ['level' => $level]]]);
+
+    foreach (['debug', 'info', 'warning', 'error'] as $method) {
+      Logger::{$method}("a {$method}");
+    }
+
+    preg_match_all('/ - (\w+)\]/', readLog(), $levels);
+
+    expect($levels[1])->toBe($written);
+  })->with([
+    'debug in production' => [false, 'debug', ['DEBUG', 'INFO', 'WARNING', 'ERROR']],
+    'info in production' => [false, 'Info', ['INFO', 'WARNING', 'ERROR']],
+    'error in development' => [true, 'ERROR', ['ERROR']],
+    'unknown level, production default' => [false, 'verbose', ['WARNING', 'ERROR']],
+  ]);
 });
 
 describe('context formatting', function (): void {
@@ -144,6 +187,23 @@ describe('resolveLogFolder fallbacks', function (): void {
 
     @rmdir($resolved);
     @rmdir($root);
+  });
+
+  it('creates the log folder readable by its owner and group only', function (): void {
+    $dir = sys_get_temp_dir() . '/fern-logger-mode-' . uniqid('', true);
+    $umask = umask(0);
+
+    try {
+      (new ReflectionMethod(Logger::class, 'resolveLogFolder'))->invoke(null, $dir . '/logs/debug.log');
+    } finally {
+      umask($umask);
+    }
+
+    expect(fileperms($dir) & 0777)->toBe(0750)
+        ->and(fileperms($dir . '/logs') & 0777)->toBe(0750);
+
+    rmdir($dir . '/logs');
+    rmdir($dir);
   });
 
   it('logs next to a custom WP_DEBUG_LOG file instead of turning the file into a folder', function (): void {

@@ -30,6 +30,21 @@ trait WooCartActions {
   private const MAX_BATCH_ITEMS = 50;
 
   /**
+   * Wrong coupon codes a WooCommerce session may try
+   */
+  private const COUPON_ATTEMPT_LIMIT = 10;
+
+  /**
+   * Seconds over which the wrong coupon codes of a session add up
+   */
+  private const COUPON_ATTEMPT_WINDOW = 600;
+
+  /**
+   * Session key holding the times of the session's wrong coupon codes
+   */
+  private const COUPON_FAILURES_KEY = 'fern_coupon_failures';
+
+  /**
    * Hooks on which WooCommerce recalculates the cart totals after a change
    */
   private const RECALCULATING_HOOKS = [
@@ -166,11 +181,24 @@ trait WooCartActions {
   }
 
   /**
-   * Apply a coupon to the cart
+   * Apply a coupon to the cart.
+   *
+   * A WooCommerce session may try 10 wrong codes per 10 minutes (filters `fern:woo:coupon_attempt_limit`, 0 turning
+   * the limit off, and `fern:woo:coupon_attempt_window` in seconds); past that, it gets a 429 and the code is not tried.
    */
   public function applyCoupon(Request $request): Reply {
     $coupon = wc_format_coupon_code(Types::getSafeString($request->getAction()->get('coupon')));
     $cart = $this->getCart();
+    $failures = $this->couponFailures();
+    $limit = Types::getSafeInt(Filters::apply('fern:woo:coupon_attempt_limit', self::COUPON_ATTEMPT_LIMIT));
+
+    if ($limit > 0 && count($failures) >= $limit) {
+      return new Reply(429, [
+        'success' => false,
+        'message' => Woocommerce::getText('errors.too_many_coupon_attempts'),
+      ]);
+    }
+
     $appliedCoupons = $cart->get_applied_coupons();
 
     if (is_array($appliedCoupons) && in_array($coupon, $appliedCoupons, true)) {
@@ -186,6 +214,8 @@ trait WooCartActions {
     $this->calculateCartTotals();
 
     if (!$success) {
+      $this->countCouponFailure($failures);
+
       return new Reply(400, [
         'success' => false,
         'message' => Woocommerce::getText('errors.invalid_coupon'),
@@ -873,6 +903,43 @@ trait WooCartActions {
     }
 
     return $wc->cart;
+  }
+
+  /**
+   * The times of the wrong coupon codes the WooCommerce session tried within the attempt window
+   *
+   * @return list<int>
+   */
+  private function couponFailures(): array {
+    $stored = $this->wooSession()?->get(self::COUPON_FAILURES_KEY, []);
+    $since = time() - Types::getSafeInt(Filters::apply('fern:woo:coupon_attempt_window', self::COUPON_ATTEMPT_WINDOW));
+
+    return array_values(array_filter(is_array($stored) ? $stored : [], static fn (mixed $at): bool => is_int($at) && $at > $since));
+  }
+
+  /**
+   * Records a wrong coupon code in the WooCommerce session, starting the session of a guest who has none so the
+   * count outlives the request
+   *
+   * @param list<int> $failures The times of the session's earlier wrong codes within the attempt window
+   */
+  private function countCouponFailure(array $failures): void {
+    $session = $this->wooSession();
+
+    if ($session instanceof \WC_Session_Handler && !$session->has_session()) {
+      $session->set_customer_session_cookie(true);
+    }
+
+    $session?->set(self::COUPON_FAILURES_KEY, [...$failures, time()]);
+  }
+
+  /**
+   * The WooCommerce session, null when WooCommerce did not start one
+   */
+  private function wooSession(): ?\WC_Session {
+    $session = WC()->session;
+
+    return $session instanceof \WC_Session ? $session : null;
   }
 
   /**

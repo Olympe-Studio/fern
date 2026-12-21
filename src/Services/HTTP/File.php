@@ -236,6 +236,8 @@ class File {
   /**
    * Uploads the file to the server using WordPress functions.
    *
+   * Only a file PHP received in an HTTP upload (POST, or PUT/PATCH multipart) is accepted.
+   *
    * @param ?string $path The path to upload the file to. Must be within the WordPress uploads directory.
    *
    * @throws FileHandlingError
@@ -481,6 +483,11 @@ class File {
 
     if ($this->error !== UPLOAD_ERR_OK) {
       throw new FileHandlingError($this->getErrorMessage());
+    }
+
+    // wp_handle_upload() runs with action 'local', which skips this check and copies then deletes the source file.
+    if (!is_uploaded_file($this->tmp_name)) {
+      throw new FileHandlingError('File was not uploaded through HTTP.');
     }
 
     if (!$this->validateMimeType()) {
