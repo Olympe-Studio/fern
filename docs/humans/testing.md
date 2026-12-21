@@ -179,7 +179,7 @@ $reply = FernTest::callAction(CartController::class, TestRequest::action('applyC
 `TestRequest::action($name, $args, $nonce, $url)` builds the request `callAction()` of `@ferndev/core` sends: a POST with the `X-Fern-Action` header and the JSON body `{action, args}`, the nonce in `args._nonce`. `FernTest::callAction()` makes it the current request (`Request::getCurrent()`), then runs Fern's router for it, on the controller you name, the controller of the page the browser would call it from. The router checks it as for a browser:
 
 - a method without `#[Action]`, or that the controller does not have: 404;
-- a reserved name (`handle`, `init`, `configure`, `_*`): 500;
+- a reserved name (`handle`, `init`, `configure`, `_*`): 404;
 - `#[Nonce]` or `#[RequireCapabilities]` refused: 403;
 - `fern:core:action:can_run` returns false: 404;
 - then `#[CacheReply]` (it never replays in development), and the action runs;

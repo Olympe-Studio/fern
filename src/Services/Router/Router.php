@@ -588,7 +588,7 @@ class Router extends Singleton {
       $controller = $ctr::getInstance();
 
       if ($this->isReservedOrMagicMethod($name)) {
-        throw new ActionException("Action '{$name}' is reserved or a magic method and cannot be used as an action name.");
+        throw new ActionNotFoundException("Action name '{$name}' is reserved (handle, init, configure, or a name starting with _): no action can have it.", reason: 'reserved_name');
       }
 
       // Check if action exists using the enhanced resolver first
@@ -713,7 +713,8 @@ class Router extends Singleton {
 
     $method = new ReflectionMethod($ctr, $name);
 
-    if (!$method->isPublic() || $method->isStatic()) {
+    // PHP finds a method whatever the case of its name, the actions are called by their exact name.
+    if ($method->getName() !== $name || !$method->isPublic() || $method->isStatic()) {
       return null;
     }
 

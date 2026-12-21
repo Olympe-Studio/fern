@@ -433,7 +433,7 @@ if (reply.status === 'error') {
 }
 ```
 
-In development, a refused call (403 or 404 from Fern) has a JSON body that says why, so `error.code` says why (`invalid_nonce`, `missing_capability`, `unknown_action`, `missing_action_attribute`, `wrong_controller`, `refused_by_filter`). In production its body is the bare text `Forbidden` or `Not Found`, and `error.code` is undefined.
+In development, a refused call (403 or 404 from Fern) has a JSON body that says why, so `error.code` says why (`invalid_nonce`, `missing_capability`, `unknown_action`, `missing_action_attribute`, `wrong_controller`, `refused_by_filter`, `reserved_name`). In production its body is the bare text `Forbidden` or `Not Found`, and `error.code` is undefined.
 
 ## TypeScript Types
 

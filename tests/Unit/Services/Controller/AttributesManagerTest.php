@@ -37,6 +37,13 @@ class AttributesManagerSubject extends AttributesManagerParent {
   // What `#[Nonce('save_settings')]` becomes in a controller of App\Controllers that lacks its `use`.
   #[\App\Controllers\Nonce('save_settings')]
   public function unimportedNonce(): void {}
+
+  // PHP resolves class names whatever their case: these name Fern's attributes.
+  #[\Fern\Core\Services\Actions\Attributes\nonce('save_settings')]
+  public function miscasedNonce(): void {}
+
+  #[\fern\core\services\actions\attributes\REQUIRECAPABILITIES(['manage_options'])]
+  public function miscasedCapabilities(): void {}
 }
 
 class NotAHandler {
@@ -148,6 +155,52 @@ describe('core guards', function (): void {
     expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), $method, $request))
       ->toThrow(AttributeValidationException::class);
   })->with(['nonceGuarded', 'capabilityGuarded']);
+});
+
+describe('attribute names in another case', function (): void {
+  it('checks an attribute whose name is written in another case, as PHP resolves it', function (string $method, string $reason): void {
+    $request = new TestRequest(body: ['action' => 'x', 'args' => []]);
+    Functions\when('wp_verify_nonce')->justReturn(false);
+    Functions\when('current_user_can')->justReturn(false);
+    $manager = bootManagerWithDefaults();
+
+    try {
+      $manager->validateMethod(new AttributesManagerSubject(), $method, $request);
+      $caught = null;
+    } catch (AttributeValidationException $e) {
+      $caught = $e->reason;
+    }
+
+    expect($caught)->toBe($reason);
+  })->with([
+    ['miscasedNonce', 'invalid_nonce'],
+    ['miscasedCapabilities', 'missing_capability'],
+  ]);
+
+  it('keeps the core guards when the filter names them in another case', function (): void {
+    $request = new TestRequest(body: ['action' => 'x', 'args' => []]);
+    Functions\when('apply_filters')->justReturn([
+      strtolower(Nonce::class) => [new NonBoolHandler(), 'handle'],
+    ]);
+    Functions\when('wp_verify_nonce')->justReturn(false);
+    AttributesManager::boot();
+    $manager = AttributesManager::getInstance();
+
+    expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), 'nonceGuarded', $request))
+      ->toThrow(AttributeValidationException::class);
+  });
+
+  it('runs a handler the filter registers in another case than the attribute', function (): void {
+    $request = new TestRequest(body: ['action' => 'x', 'args' => []]);
+    Functions\when('apply_filters')->justReturn([
+      strtoupper(AttributesManagerMarker::class) => [new AlwaysFailingHandler(), 'handle'],
+    ]);
+    AttributesManager::boot();
+    $manager = AttributesManager::getInstance();
+
+    expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), 'overridden', $request))
+      ->toThrow(AttributeValidationException::class, 'nope');
+  });
 });
 
 describe('register validation', function (): void {

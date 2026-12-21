@@ -470,12 +470,13 @@ Without `@ferndev/core`, send the same request yourself: [the action protocol](.
 | `404` | A public method of that name has no `#[Action]`, or its `#[Action]` names another class (missing `use` line) | `missing_action_attribute` |
 | `404` | The action belongs to another controller than the one of the page | `wrong_controller` |
 | `404` | The `fern:core:action:can_run` filter refused it | `refused_by_filter` |
+| `404` | The name is reserved (`handle`, `init`, `configure`, a name starting with `_`): no action can have it | `reserved_name` |
 | `403` | `#[Nonce]`: nonce missing, invalid or expired | `invalid_nonce` |
 | `403` | `#[RequireCapabilities]`: a capability is missing | `missing_capability` |
 | `403` | An attribute names a class that does not exist | `unknown_attribute` |
 | `403` | Another attribute handler refused it | `attribute_refused` |
 | `400` | The body has no `action` | - |
-| `500` | The action threw, or its name is reserved (`handle`, `init`, `configure`, a name starting with `_`) | - (body `Internal Server Error. Reference: …`, logged with that reference) |
+| `500` | The action threw | - (body `Internal Server Error. Reference: …`, logged with that reference) |
 
 In production the body is only `Not Found` or `Forbidden`. In development it is JSON that says why:
 

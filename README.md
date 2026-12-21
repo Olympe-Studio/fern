@@ -338,8 +338,8 @@ Status codes Fern answers before or instead of the action:
 |--------|------|
 | 400 | The body has no `action` |
 | 403 | An attribute refuses the call: `#[Nonce]` missing, invalid or expired, a capability of `#[RequireCapabilities]` missing |
-| 404 | The controller of the URL has no such action, the method has no `#[Action]`, or the `fern:core:action:can_run` filter refuses it |
-| 500 | The action threw, or its name is reserved (`handle`, `init`, `configure`, or a name that starts with `_`): the body is `Internal Server Error. Reference: …`, and the error is logged with that reference |
+| 404 | The controller of the URL has no such action, the method has no `#[Action]`, the name is reserved (`handle`, `init`, `configure`, or a name that starts with `_`), or the `fern:core:action:can_run` filter refuses it |
+| 500 | The action threw: the body is `Internal Server Error. Reference: …`, and the error is logged with that reference |
 
 In production a 403 or a 404 has the bare `text/plain` body `Forbidden` or `Not Found`. In development (`WP_ENV` is `development`), it is a JSON object `{code, message, action, controller, actions}` that says why. [Controllers](./docs/humans/controllers.md#when-an-action-does-not-run) lists the codes.
 

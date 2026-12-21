@@ -474,8 +474,8 @@ final class Blocks extends Singleton {
     /** @var array<string, mixed> $nameAttrs */
     $defaultView = ucfirst(self::getBlockName($nameAttrs));
 
-    // Only a simple name may pick the view of a block.
-    if (!Views::isSimpleName($defaultView)) {
+    // Only a simple name may pick the view of a block, with the `.php` extension the Vanilla engine takes off.
+    if (!Views::isSimpleName(str_ends_with($defaultView, '.php') ? substr($defaultView, 0, -4) : $defaultView)) {
       Logger::warning('Block not rendered: its view name is not a simple name', ['block' => $blockName, 'view' => $defaultView]);
 
       return;

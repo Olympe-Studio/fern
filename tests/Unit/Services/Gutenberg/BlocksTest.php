@@ -694,6 +694,21 @@ describe('renderBlock', function (): void {
     expect($output)->toBe('<hero>');
   });
 
+  it('renders a view named with its .php extension, as the Vanilla engine takes it', function (): void {
+    $engine = Mockery::mock(RenderingEngine::class);
+    $engine->shouldReceive('render')->once()->with('Hero.php', Mockery::any())->andReturn('<hero>');
+    (new ReflectionProperty(Views::class, 'engine'))->setValue(null, $engine);
+
+    Filters\expectApplied('fern:gutenberg:render_block_view')->once()->with('Hero.php', Mockery::any())
+        ->andReturnUsing(fn (string $view): string => $view);
+
+    ob_start();
+    Blocks::renderBlock(['name' => 'acf/hero', 'data' => ['fields' => [], 'view' => 'Hero.php']]);
+    $output = ob_get_clean();
+
+    expect($output)->toBe('<hero>');
+  });
+
   it('renders nothing and logs a warning when the block data names a view that is not a simple name', function (string $view): void {
     Functions\when('current_time')->justReturn('now');
     $log = Logger::getLogFilePath();
@@ -722,6 +737,12 @@ describe('renderBlock', function (): void {
     'dot inside' => 'blocks/../Hero',
     'query string' => 'Hero?debug=1',
     'empty' => '',
+    'parent folder with .php' => '../Hero.php',
+    'dot inside with .php' => 'blocks/../Hero.php',
+    'absolute path with .php' => '/tmp/x.php',
+    '.php alone' => '.php',
+    'two extensions' => 'Hero.php.php',
+    'other extension' => 'Hero.phtml',
   ]);
 
   it('lets a block of the content wait for the parallel round, and filters its HTML once rendered', function (): void {

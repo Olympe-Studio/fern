@@ -141,10 +141,10 @@ ctx: fern:core:ctx runs only if the action reads the ctx or renders a view
 order: each attribute check in written order (first refusal 403) -> `fern:core:action:can_run` (bool, Action, controller) -> #[CacheReply] lookup -> action -> cache store of a 2xx
 
 # Action errors
-404: unknown_action (no such action on the page's controller) | missing_action_attribute (public method without `#[Action]`, or `#[Action]` naming another class: missing `use`, or the request class `Fern\Core\Services\Actions\Action`) | wrong_controller (owned by another controller, `owner` given) | refused_by_filter (`fern:core:action:can_run`)
+404: unknown_action (no such action on the page's controller) | missing_action_attribute (public method without `#[Action]`, or `#[Action]` naming another class: missing `use`, or the request class `Fern\Core\Services\Actions\Action`) | wrong_controller (owned by another controller, `owner` given) | refused_by_filter (`fern:core:action:can_run`) | reserved_name (handle, init, configure, _*)
 403: invalid_nonce (missing, invalid or expired) | missing_capability | unknown_attribute (attribute class not found) | attribute_refused (other handler)
 400: body without `action`
-500: action threw, or reserved name; body `Internal Server Error. Reference: <id>` (text/plain), logged with that id
+500: action threw; body `Internal Server Error. Reference: <id>` (text/plain), logged with that id
 prod body: `Not Found` / `Forbidden` (text/plain), no detail
 dev body: JSON `{code, message, action, controller, actions[], owner?}`; callAction exposes `error.code`, `error.message`
 log: attribute refusals logged as warning with the same message (nonce message names the nonce and `args._nonce`)

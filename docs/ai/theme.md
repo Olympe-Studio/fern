@@ -26,7 +26,7 @@ notes: ACF blocks only (block.json `acf` key); non-ACF block -> no name -> warni
 sig: `static renderBlock($blockData=null): void` (ACF render_callback, echoes; non-array -> nothing)
 1. `fern:gutenberg:pre_render_block` ([], str $blockName, ['blockName'=>..,'attrs'=>['data'=>..]]) -> arr merged over `$block['data']` (ACF raw values)
 2. no `fields` key -> data wrapped `['fields'=>data]` (also written back to `$block['data']`)
-3. default view = part after `/`, ucfirst (`acf/hero`->`Hero`); not a simple name -> Logger::warning, nothing rendered
+3. default view = part after `/`, ucfirst (`acf/hero`->`Hero`); not a simple name (trailing `.php` ok) -> Logger::warning, nothing rendered
 4. `fern:gutenberg:render_block_view` (str $view, arr $block) -> str
 5. `fern:gutenberg:render_block_override` (null, str $defaultView, arr $block) -> str = HTML, no view render
 6. `fern:gutenberg:render_block_data` (arr $data, arr $block, str $view) -> arr view data

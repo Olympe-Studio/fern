@@ -105,7 +105,7 @@ A template name is made of letters, digits, `-` and `_`, in segments joined by `
 - the Remote engine accepts only this format;
 - the Vanilla engine also accepts a trailing `.php`, but refuses an absolute name, a name containing `..`, and a file that resolves outside its templates folder (its blocks folder for `renderBlock()`).
 
-A Gutenberg block whose view name is not in this format is not rendered, and a warning is logged.
+A Gutenberg block whose view name is not in this format (a trailing `.php` aside, for the Vanilla engine) is not rendered, and a warning is logged.
 
 ### Context Merging
 

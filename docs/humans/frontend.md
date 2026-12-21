@@ -274,7 +274,7 @@ The timeout aborts the request in the browser; the PHP action keeps running.
 |----------------|------|--------------|
 | Status of the action's reply (`400`, `422`, `429`...) | The action returned a non-2xx `Reply`; `message` and `code` come from its JSON body | The body's `code` |
 | `403` | `#[Nonce]` (nonce missing, invalid or expired) or `#[RequireCapabilities]` refused the action | In development: `invalid_nonce`, `missing_capability`, `unknown_attribute`, `attribute_refused` |
-| `404` | No `#[Action]` of that name on the controller of this page, or the `fern:core:action:can_run` filter refused it | In development: `unknown_action`, `missing_action_attribute`, `wrong_controller`, `refused_by_filter` |
+| `404` | No `#[Action]` of that name on the controller of this page, a reserved name (`handle`, `init`, `configure`, `_*`), or the `fern:core:action:can_run` filter refused it | In development: `unknown_action`, `missing_action_attribute`, `wrong_controller`, `refused_by_filter`, `reserved_name` |
 | `500` | The action threw an exception | None |
 | `408` | No answer within `timeout` | None |
 

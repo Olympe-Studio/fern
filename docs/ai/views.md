@@ -100,7 +100,7 @@ ex:
 - Name format: `[A-Za-z0-9_-]` segments joined by `/`; check with `Views::isSimpleName($name)`
 - Remote engine: other names -> InvalidArgumentException
 - Vanilla engine: trailing `.php` ok; absolute name, `..`, or file resolved outside its folder -> InvalidArgumentException
-- Gutenberg block whose view name breaks the format: not rendered, warning logged
+- Gutenberg block whose view name breaks the format (trailing `.php` aside): not rendered, warning logged
 - Remote: what the service does with the path is up to it (an Astro server maps it to `src/pages/<name>.astro`)
 
 # Context

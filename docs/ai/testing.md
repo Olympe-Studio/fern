@@ -28,7 +28,7 @@ sig: `final class FernTest`
 ## callAction
 sig: `static callAction(class-string<Controller> $controller, TestRequest $request): ?Reply`
 desc: Make req current, run the router's action dispatch on $controller (the page's controller), return the Reply without send()
-notes: same checks as prod: no #[Action]/unknown -> 404, reserved name (handle, init, configure, _*) -> 500, #[Nonce]/#[RequireCapabilities] refused -> 403, can_run false -> 404, #[CacheReply] applies (never replays in dev), exception -> 500 `Internal Server Error. Reference: …` (logged). Prod body `Forbidden`/`Not Found`, dev (WP_ENV=development) JSON {code,message,...}. No headers sent, no exit, no fern:core:reply:* filters. null if the action returns no Reply. Actions found by reflection unless a routes cache was loaded
+notes: same checks as prod: no #[Action]/unknown -> 404, reserved name (handle, init, configure, _*) -> 404, #[Nonce]/#[RequireCapabilities] refused -> 403, can_run false -> 404, #[CacheReply] applies (never replays in dev), exception -> 500 `Internal Server Error. Reference: …` (logged). Prod body `Forbidden`/`Not Found`, dev (WP_ENV=development) JSON {code,message,...}. No headers sent, no exit, no fern:core:reply:* filters. null if the action returns no Reply. Actions found by reflection unless a routes cache was loaded
 ex: `FernTest::callAction(CartController::class, TestRequest::action('applyCoupon', ['coupon'=>'X'], $nonce))`
 ---
 ## render

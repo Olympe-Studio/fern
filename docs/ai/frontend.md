@@ -46,7 +46,7 @@ sig: `isOk(r):r is {status:'ok',data:T}` · `isErr(r):r is {status:'error',error
 - 404: no `#[Action]` of that name on this page's controller (unknown, unmarked, other controller), `fern:core:action:can_run` refused
 - 500: action threw
 - 408: client timeout
-- prod: 403/404/500 bodies are text → message `HTTP error <n>`, no code. dev: 403/404 JSON `{code,message,action,controller,actions}` (+`owner` for wrong_controller); codes invalid_nonce|missing_capability|unknown_attribute|attribute_refused|unknown_action|missing_action_attribute|wrong_controller|refused_by_filter
+- prod: 403/404/500 bodies are text → message `HTTP error <n>`, no code. dev: 403/404 JSON `{code,message,action,controller,actions}` (+`owner` for wrong_controller); codes invalid_nonce|missing_capability|unknown_attribute|attribute_refused|unknown_action|missing_action_attribute|wrong_controller|refused_by_filter|reserved_name
 
 ## Action protocol (raw, without @ferndev/core)
 req:

@@ -177,7 +177,7 @@ ACF calls `Blocks::renderBlock()` in the editor preview and on the site. It pass
 
 1. applies `fern:gutenberg:pre_render_block` (`[]`, the block name, `['blockName' => …, 'attrs' => ['data' => …]]`) and merges the array it returns over the block's `data`;
 2. puts that data under a `fields` key, unless it already has one, so `['title' => 'Hi']` becomes `['fields' => ['title' => 'Hi']]`. From here on, `$block['data']` holds this result;
-3. takes the default view name from the block name. It is the part after the `/`, first letter uppercased (`acf/hero` → `Hero`, `acf/price-table` → `Price-table`). Fern does not render a name with other characters than letters, digits, `-`, `_` and `/`, and logs a warning;
+3. takes the default view name from the block name. It is the part after the `/`, first letter uppercased (`acf/hero` → `Hero`, `acf/price-table` → `Price-table`). Fern does not render a name with other characters than letters, digits, `-`, `_` and `/` (a trailing `.php` aside), and logs a warning;
 4. applies `fern:gutenberg:render_block_view` (default view, block) to get the view;
 5. applies `fern:gutenberg:render_block_override` (`null`, default view, block). When a callback returns a string, that string is the HTML and Fern renders no view;
 6. applies `fern:gutenberg:render_block_data` (data, block, view) to get the view data;
@@ -470,7 +470,7 @@ Fern also hooks `fern:core:views:ctx` (priority 50) to add `_assets`, and the fo
 - Fern gives `register_block_type()` only the block folder and its render callback. It no longer copies the raw keys of `block.json` onto the block type, nor into the block array ACF passes to the render, so `$blockType->acf`, `$blockType->apiVersion` or a key of yours like `preRenderCallback` are gone. Read the key WordPress or ACF derives from `block.json` instead (`api_version`, `mode`, `post_types`…). WordPress now translates the title, description and keywords of a `block.json` that declares a `textdomain`.
 - Fern no longer keeps the manifest in the `_fern_blocks_manifest` transient, and the `fern:gutenberg:manifest_cache_key` filter is gone. Remove your filter, and any `delete_transient('_fern_blocks_manifest')` run after a build. Fern reads a new build at the next request and keeps the data in `blocks-manifest.php`.
 - With the Remote engine, Fern caches block HTML for an hour in production (`fern:core:views:engines:remote_cache_ttl`), and can render blocks in parallel (`fern:core:views:engines:remote_parallel`).
-- Fern does not render a block whose view name is not a simple name, and logs a warning.
+- Fern does not render a block whose view name is not a simple name (a trailing `.php` is accepted), and logs a warning.
 
 ---
 

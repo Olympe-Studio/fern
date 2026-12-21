@@ -75,7 +75,7 @@ class AttributesManager extends Singleton {
       }
     }
 
-    $this->handlers[$attributeClass] = $handler;
+    $this->handlers[self::canonical($attributeClass)] = $handler;
   }
 
   /**
@@ -140,6 +140,8 @@ class AttributesManager extends Singleton {
       return "Attribute {$attributeClass} names a class that does not exist";
     }
 
+    $attributeClass = self::canonical($attributeClass);
+
     if (isset($this->handlers[$attributeClass])) {
       $result = ($this->handlers[$attributeClass])(
           $attribute,
@@ -177,7 +179,7 @@ class AttributesManager extends Singleton {
           throw new ControllerRegistration("Attribute #[{$name}] on {$where} names a class that does not exist: every request refuses this action. " . self::importHint($name));
         }
 
-        $instance = $name === RequireCapabilities::class ? $attribute->newInstance() : null;
+        $instance = self::canonical($name) === RequireCapabilities::class ? $attribute->newInstance() : null;
 
         if ($instance instanceof RequireCapabilities && $instance->capabilities === []) {
           throw new ControllerRegistration("#[RequireCapabilities] on {$where} lists no capability: every request refuses this action. Name at least one, e.g. #[RequireCapabilities(['manage_options'])].");
@@ -243,10 +245,18 @@ class AttributesManager extends Singleton {
   private static function reason(string $attributeClass): string {
     return match (true) {
       !self::exists($attributeClass) => 'unknown_attribute',
-      $attributeClass === Nonce::class => 'invalid_nonce',
-      $attributeClass === RequireCapabilities::class => 'missing_capability',
+      self::canonical($attributeClass) === Nonce::class => 'invalid_nonce',
+      self::canonical($attributeClass) === RequireCapabilities::class => 'missing_capability',
       default => 'attribute_refused',
     };
+  }
+
+  /**
+   * The name a class is declared with. PHP resolves `#[nonce]` or a `use` line in another case to the same class,
+   * so the handlers are registered and looked up by this name. A name that names no class stays as it is.
+   */
+  private static function canonical(string $attributeClass): string {
+    return class_exists($attributeClass) ? (new ReflectionClass($attributeClass))->getName() : $attributeClass;
   }
 
   /**

@@ -1804,13 +1804,14 @@ describe('action error handling', function (): void {
       ->and($capture->reply->getBody())->toBe('Bad Request');
   });
 
-  it('returns a 500 (uniqid error id) when the action name is a reserved method', function (): void {
+  it('returns a 404, as to an unknown action, when the action name is a reserved method', function (string $name): void {
     $this->routerRoot = makeRouterRoot();
-    $class = writeRouterController($this->routerRoot, 'ReservedNameActionCtrl', 'reservedname');
+    $suffix = ucfirst(ltrim($name, '_'));
+    $class = writeRouterController($this->routerRoot, "ReservedName{$suffix}ActionCtrl", "reservedname-{$suffix}");
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
     FernTest::setCurrentRequest($request);
-    setRouterAction($request, 'handle');
+    setRouterAction($request, $name);
 
     guardUuidLeak();
     $capture = haltReplySend();
@@ -1820,8 +1821,9 @@ describe('action error handling', function (): void {
     expect(fn (): mixed => invokeHandleActionRequest($router, $class))
       ->toThrow(RouterHaltSend::class);
 
-    expect($capture->reply->getBody())->toContain('Internal Server Error');
-  });
+    expect($capture->reply->getBody())->toBe('Not Found')
+      ->and($capture->reply->getStatus())->toBe(404);
+  })->with(['handle', 'init', 'configure', '_private', '__construct']);
 
   it('returns a 404 when the action is not registered on the controller', function (): void {
     $this->routerRoot = makeRouterRoot();
@@ -1913,13 +1915,14 @@ describe('action error handling', function (): void {
 
   // MUST be the last createErrorId test: stubbing wp_generate_uuid4 leaks a
   // Brain Monkey function definition that would break any later createErrorId call.
-  it('returns a 500 (uuid error id) when the action name is a magic method', function (): void {
+  it('returns a 500 (uuid error id) when the action throws', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $class = writeRouterController($this->routerRoot, 'MagicNameActionCtrl', 'magicname');
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function boom(): void { throw new \\RuntimeException('boom'); }\n";
+    $class = writeRouterController($this->routerRoot, 'ThrowingActionCtrl', 'throwingaction', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
     FernTest::setCurrentRequest($request);
-    setRouterAction($request, '__construct');
+    setRouterAction($request, 'boom');
 
     Functions\when('wp_generate_uuid4')->justReturn('abcd-uuid');
 
@@ -2096,6 +2099,30 @@ describe('action refusals in development', function (): void {
       ->toContain('DevUnmarkedCtrl.php:')
       ->toContain('#[Action]')
       ->toContain('use Fern\\Core\\Services\\Actions\\Attributes\\Action;');
+  });
+
+  it('says a reserved name is not an action, without suggesting #[Action]', function (): void {
+    $reply = dispatchRefusal($this, 'DevReservedCtrl', 'handle', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'reserved_name',
+        'action' => 'handle',
+        'controller' => 'App\\Controllers\\DevReservedCtrl',
+        'actions' => ['save'],
+      ])
+      ->and($reply['body']['message'])->not->toContain('#[Action]');
+  });
+
+  it('says an action called in another case than its name is unknown, not unmarked', function (): void {
+    $reply = dispatchRefusal($this, 'DevMiscasedCallCtrl', 'SAVE', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'unknown_action',
+        'action' => 'SAVE',
+        'actions' => ['save'],
+      ]);
   });
 
   it('names the controller that owns an action called from another controller', function (): void {
