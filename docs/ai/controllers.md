@@ -77,11 +77,11 @@ ex: `#[RequireCapabilities(['manage_options'])]`
 notes: Returns 403 if missing caps
 
 ## CacheReply
-sig: `#[CacheReply(int $ttl=3600, ?str $key=null, arr $varyBy=[])]`
+sig: `#[CacheReply(int $ttl=3600, ?str $key=null, arr $varyBy=[], bool $sharedByGuests=false)]`
 desc: Cache action response
-params: ttl:int:opt:seconds|key:str:opt:cache key|varyBy:arr:opt:action args to vary by (empty: one reply per user, set: shared by every user). Runs after nonce, capability and can_run checks
+params: ttl:int:opt:seconds|key:str:opt:cache key|varyBy:arr:opt:action args to vary by (empty: one reply per logged-in user, guests not cached; set: shared by every visitor)|sharedByGuests:bool:opt:without varyBy, one reply shared by all guests (logged-in users keep one each); only for a reply identical for every guest. Runs after nonce, capability and can_run checks
 notes: Only 2xx replies are cached. Set-Cookie is never stored nor replayed. varyBy values keyed by sha256 of their JSON ("7" and 7 differ); an arg JSON cannot encode runs uncached
-ex: `#[CacheReply(ttl:1800,varyBy:['user_id'])]`
+ex: `#[CacheReply(ttl:1800,varyBy:['user_id'])]`, `#[CacheReply(ttl:600,sharedByGuests:true)]`
 
 # Combining
 ```php

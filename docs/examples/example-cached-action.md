@@ -394,8 +394,19 @@ export default function UserAnalytics(props: UserAnalyticsProps) {
 ### Basic Cache (Fixed TTL)
 
 ```php
-#[CacheReply(ttl: 3600)] // Cache for 1 hour
+#[CacheReply(ttl: 3600)] // Cache for 1 hour, one reply per logged-in user; a guest's call is not cached
 public function myAction(Request $request): Reply {
+    // ...
+}
+```
+
+### Cache Shared by Guests
+
+```php
+// One reply for every guest (logged-in users keep one each).
+// Only when the reply is the same for every guest: no session, cookie, cart, currency or language in it.
+#[CacheReply(ttl: 3600, sharedByGuests: true)]
+public function myPublicAction(Request $request): Reply {
     // ...
 }
 ```
@@ -442,7 +453,7 @@ Cache::flush();
 Cache keys are auto-generated based on:
 1. Action name
 2. Controller class (or the `key` argument instead of both)
-3. `varyBy` parameters when specified (the SHA-256 of their JSON, so two different sets of values never share a key), otherwise the current user ID
+3. `varyBy` parameters when specified (the SHA-256 of their JSON, so two different sets of values never share a key), otherwise the current user ID. Without `varyBy`, a guest's call is not cached, unless `sharedByGuests: true` gives all guests one shared entry (`...:user:0`)
 
 Example generated keys: `fern:action:cache:App\Controllers\DashboardController:getUserStats:<sha256 of {"user_id":42}>`, `fern:action:cache:App\Controllers\DashboardController:getStats:user:7`
 

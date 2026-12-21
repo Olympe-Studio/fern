@@ -552,11 +552,17 @@ Caches action responses for improved performance.
 ```php
 use Fern\Core\Services\Actions\Attributes\CacheReply;
 
-// Cache for 1 hour
+// Cache for 1 hour, one reply per logged-in user (guests: not cached)
 #[CacheReply(ttl: 3600)]
 public function getStats(Request $request): Reply {
     // Expensive operation cached
     return new Reply(200, $this->calculateStats());
+}
+
+// The same reply for every guest: one cached reply shared by all guests
+#[CacheReply(ttl: 3600, sharedByGuests: true)]
+public function getOpeningHours(Request $request): Reply {
+    return new Reply(200, $this->openingHours());
 }
 
 // Custom cache key
@@ -582,7 +588,10 @@ public function getUserCategoryData(Request $request): Reply {
 |-----------|------|---------|-------------|
 | `ttl` | `int` | `3600` | Time to live in seconds |
 | `key` | `string\|null` | `null` | Custom cache key (auto-generated if null) |
-| `varyBy` | `array<string>` | `[]` | Action args to vary the cache by. Empty: one cached reply per user. Set: one reply per combination of those args, shared by every user |
+| `varyBy` | `array<string>` | `[]` | Action args to vary the cache by. Empty: one cached reply per logged-in user, none for guests (see `sharedByGuests`). Set: one reply per combination of those args, shared by every visitor, guests included |
+| `sharedByGuests` | `bool` | `false` | Without `varyBy`: cache one reply shared by every guest. Logged-in users still get one reply each. Ignored when `varyBy` is set |
+
+**Guests:** WordPress gives every visitor who is not logged in the same user ID, 0, so a per-user reply cannot tell two guests apart. Without `varyBy`, a guest's call therefore runs the action every time. Set `sharedByGuests: true` only when the reply is the same for every guest: nothing from a session, a cookie, a cart, a currency or a language picked by the visitor.
 
 **What is cached:**
 - Only a 2xx reply is kept. A 3xx, 4xx or 5xx reply (a missing or invalid arg, an error) is sent but never cached, so the next call runs the action again.

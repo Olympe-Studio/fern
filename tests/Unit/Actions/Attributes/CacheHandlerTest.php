@@ -28,6 +28,13 @@ class CacheHandlerController {
     return (new Reply(200, ['count' => $this->calls]))->hijack();
   }
 
+  #[CacheReply(ttl: 600, sharedByGuests: true)]
+  public function sharedByGuests(): Reply {
+    $this->calls++;
+
+    return (new Reply(200, ['count' => $this->calls]))->hijack();
+  }
+
   #[CacheReply(ttl: 600, varyBy: ['a', 'b'])]
   public function pair(): Reply {
     $this->calls++;
@@ -133,6 +140,53 @@ describe('cache miss', function (): void {
     expect($reply)->toBeInstanceOf(Reply::class)
       ->and($controller->calls)->toBe(1)
       ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
+  });
+});
+
+describe('guests', function (): void {
+  it('never caches a reply for a guest when the action has no varyBy', function (): void {
+    Functions\when('get_current_user_id')->justReturn(0);
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'build']);
+    $second = invokeCached($controller, ['action' => 'build']);
+
+    expect($controller->calls)->toBe(2)
+      ->and($second->getBody())->toBe(['count' => 2])
+      ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
+  });
+
+  it('shares one reply between guests when the action opts in', function (): void {
+    Functions\when('get_current_user_id')->justReturn(0);
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'sharedByGuests']);
+    $second = invokeCached($controller, ['action' => 'sharedByGuests']);
+
+    expect($controller->calls)->toBe(1)
+      ->and($second->getBody())->toBe(['count' => 1]);
+  });
+
+  it('keeps the reply shared by guests away from logged-in users', function (): void {
+    $controller = new CacheHandlerController();
+
+    Functions\when('get_current_user_id')->justReturn(0);
+    invokeCached($controller, ['action' => 'sharedByGuests']);
+    Functions\when('get_current_user_id')->justReturn(5);
+    $member = invokeCached($controller, ['action' => 'sharedByGuests']);
+
+    expect($controller->calls)->toBe(2)
+      ->and($member->getBody())->toBe(['count' => 2]);
+  });
+
+  it('still caches a reply for guests by its varyBy args', function (): void {
+    Functions\when('get_current_user_id')->justReturn(0);
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'varied', 'args' => ['id' => '7']]);
+    invokeCached($controller, ['action' => 'varied', 'args' => ['id' => '7']]);
+
+    expect($controller->calls)->toBe(1);
   });
 });
 

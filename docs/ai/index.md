@@ -23,7 +23,7 @@
 ### Attributes
 - `#[Nonce('name')]` - validate nonce
 - `#[RequireCapabilities(['cap'])]` - check caps
-- `#[CacheReply(ttl:3600)]` - cache response
+- `#[CacheReply(ttl:3600)]` - cache response (per logged-in user; guests need `varyBy` or `sharedByGuests:true`)
 
 ### Views
 - `Views::render('Template',arr)` - render with data

@@ -114,21 +114,24 @@ class CacheHandler implements AttributesHandler {
   }
 
   /**
-   * Generate a cache key, per user unless the attribute lists the action args the reply varies by.
+   * Generate a cache key, per logged-in user unless the attribute lists the action args the reply varies by.
    *
    * The varyBy args are keyed by the hash of their JSON, so two different sets of values never share a key.
+   * Without varyBy, a guest gets no key unless the attribute shares one reply between guests.
    *
    * @param CacheReply $settings   The cache settings
    * @param object     $controller The controller instance
    * @param Action     $action     The current action
    *
-   * @return string|null The key, or null when this call must not be cached (an arg that JSON cannot encode)
+   * @return string|null The key, or null when this call must not be cached (a guest without varyBy nor sharedByGuests, an arg that JSON cannot encode)
    */
   private function generateCacheKey(CacheReply $settings, object $controller, Action $action): ?string {
     $cacheKey = self::CACHE_PREFIX . ($settings->key ?? $controller::class . ':' . $action->getName());
 
     if ($settings->varyBy === []) {
-      return $cacheKey . ':user:' . get_current_user_id();
+      $userId = get_current_user_id();
+
+      return $userId === 0 && !$settings->sharedByGuests ? null : $cacheKey . ':user:' . $userId;
     }
 
     $values = [];
