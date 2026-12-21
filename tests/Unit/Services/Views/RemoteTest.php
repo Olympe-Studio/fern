@@ -1,11 +1,17 @@
 <?php declare(strict_types=1);
 
+use Brain\Monkey\Actions;
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
+use Fern\Core\Config;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
+use Fern\Core\Logger\Logger;
 use Fern\Core\Services\Views\Engines\Remote;
 use Tests\Fixtures\FakeWpCacheStorage;
+use WpOrg\Requests\Exception as RequestsException;
+use WpOrg\Requests\Requests;
+use WpOrg\Requests\Response;
 
 /*
  * The encode-failure branch of Remote::render is reached by forcing
@@ -333,5 +339,140 @@ describe('block cache', function (): void {
 
     expect(fn (): string => makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]))->toThrow(InvalidArgumentException::class)
       ->and(makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]))->toBe('<p>block</p>');
+  });
+});
+
+describe('blocks rendered in parallel', function (): void {
+  beforeEach(function (): void {
+    $this->storage = FakeWpCacheStorage::install(true);
+    Requests::$rounds = [];
+    Requests::$answer = static fn (array $request): Response => new Response('<p>' . basename($request['url']) . '</p>');
+    Functions\when('wp_remote_retrieve_response_code')->alias(static fn (array $response): int => $response['response']['code']);
+    Functions\when('wp_remote_retrieve_body')->alias(static fn (array $response): string => $response['body']);
+    $this->then = static fn (string $html): string => "[{$html}]";
+  });
+
+  it('renders each block right away while parallel renders are off', function (): void {
+    Functions\expect('wp_remote_post')->once()->andReturn(['response' => ['code' => 200], 'body' => '<p>Hero</p>']);
+
+    expect(makeRemote()->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then))->toBe('[<p>Hero</p>]')
+      ->and(Requests::$rounds)->toBe([]);
+  });
+
+  it('sends the waiting blocks in one round and puts their HTML in place of their placeholders', function (): void {
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    Functions\expect('wp_remote_post')->never();
+    $engine = makeRemote();
+
+    $content = '<main>' . $engine->renderBlockLater('blocks/Hero', ['ctx' => ['a' => 1]], $this->then)
+      . $engine->renderBlockLater('blocks/Faq', ['ctx' => ['a' => 1]], $this->then) . '</main>';
+
+    expect(Requests::$rounds)->toBe([])
+      ->and($engine->resolve($content))->toBe('<main>[<p>Hero</p>][<p>Faq</p>]</main>')
+      ->and(Requests::$rounds)->toHaveCount(1)
+      ->and(array_values(Requests::$rounds[0]['requests']))->toBe([
+        ['url' => 'https://render.example.com:3000/blocks/Hero', 'headers' => ['Content-Type' => 'application/json'], 'data' => '{"ctx":{"a":1}}', 'type' => 'POST'],
+        ['url' => 'https://render.example.com:3000/blocks/Faq', 'headers' => ['Content-Type' => 'application/json'], 'data' => '{"ctx":{"a":1}}', 'type' => 'POST'],
+      ]);
+  });
+
+  it('gives a cached block right away, and keeps the blocks it renders in parallel', function (): void {
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    $engine = makeRemote();
+    $engine->resolve($engine->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then));
+
+    // A later request: only the persistent cache remains.
+    Singleton::flushInstances();
+
+    expect(makeRemote()->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then))->toBe('[<p>Hero</p>]')
+      ->and(Requests::$rounds)->toHaveCount(1);
+  });
+
+  it('renders the other blocks when one fails, leaves the failed one empty and logs why', function (): void {
+    Functions\when('current_time')->justReturn('now');
+    $root = sys_get_temp_dir() . '/fern-remote-' . uniqid('', true);
+    Config::getInstance()->setConfig(['root' => $root]);
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    Requests::$answer = static fn (array $request): Response|RequestsException => match (basename($request['url'])) {
+      'Down' => new RequestsException('cURL error 7: Failed to connect'),
+      'Broken' => new Response('Internal server error', 500),
+      default => new Response('<p>' . basename($request['url']) . '</p>'),
+    };
+    $engine = makeRemote();
+    $content = implode('|', array_map(
+        fn (string $view): string => $engine->renderBlockLater("blocks/{$view}", ['ctx' => []], $this->then),
+        ['Hero', 'Down', 'Broken', 'Faq'],
+    ));
+
+    expect($engine->resolve($content))->toBe('[<p>Hero</p>]|||[<p>Faq</p>]')
+      ->and((string) file_get_contents(Logger::getLogFilePath()))->toContain('ERROR')->toContain('blocks/Down')
+      ->toContain('Failed to connect')->toContain('blocks/Broken')->toContain('HTTP 500');
+
+    exec('rm -rf ' . escapeshellarg($root));
+  });
+
+  it('gives all the rounds of a page one deadline, the remote timeout counted from the first round', function (): void {
+    Functions\when('current_time')->justReturn('now');
+    $root = sys_get_temp_dir() . '/fern-remote-' . uniqid('', true);
+    Config::getInstance()->setConfig(['root' => $root]);
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    Filters\expectApplied('fern:core:views:engines:remote_timeout')->andReturn(0.4);
+    Requests::$answer = static function (array $request): Response {
+      usleep(100_000);
+
+      return new Response('<p>' . basename($request['url']) . '</p>');
+    };
+    $engine = makeRemote();
+
+    $engine->resolve($engine->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then));
+    $engine->resolve($engine->renderBlockLater('blocks/Faq', ['ctx' => []], $this->then));
+    usleep(300_000);
+    $late = $engine->renderBlockLater('blocks/Late', ['ctx' => []], $this->then);
+
+    expect($engine->resolve($late))->toBe('')
+      ->and(Requests::$rounds)->toHaveCount(2)
+      ->and(Requests::$rounds[0]['options']['timeout'])->toBeGreaterThan(0.39)->toBeLessThan(0.401)
+      ->and(Requests::$rounds[0]['options']['connect_timeout'])->toBe(Requests::$rounds[0]['options']['timeout'])
+      ->and(Requests::$rounds[1]['options']['timeout'])->toBeGreaterThan(0.0)->toBeLessThan(0.31)
+      ->and((string) file_get_contents(Logger::getLogFilePath()))->toContain('blocks/Late');
+
+    exec('rm -rf ' . escapeshellarg($root));
+  });
+
+  it('lets the WordPress HTTP hooks answer for a request and see each answer, as wp_remote_post() does', function (): void {
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    Filters\expectApplied('pre_http_request')->twice()->andReturnUsing(
+        static fn (mixed $pre, array $args, string $url): mixed => str_ends_with($url, '/Cached')
+          ? ['response' => ['code' => 200], 'body' => '<p>from a plugin</p>']
+          : $pre,
+    );
+    Actions\expectDone('http_api_debug')->once()->with(
+        Mockery::type('array'),
+        'response',
+        Requests::class,
+        Mockery::on(static fn (array $args): bool => $args['method'] === 'POST' && $args['body'] === '{"ctx":[]}' && $args['headers'] === ['Content-Type' => 'application/json']),
+        'https://render.example.com:3000/blocks/Hero',
+    );
+    Filters\expectApplied('http_response')->once()->andReturnUsing(
+        static fn (array $response): array => [...$response, 'body' => $response['body'] . '<!-- seen -->'],
+    );
+    $engine = makeRemote();
+
+    $content = $engine->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then) . $engine->renderBlockLater('blocks/Cached', ['ctx' => []], $this->then);
+
+    expect($engine->resolve($content))->toBe('[<p>Hero</p><!-- seen -->][<p>from a plugin</p>]')
+      ->and(Requests::$rounds[0]['requests'])->toHaveCount(1);
+  });
+
+  it('sends the HTML of a waiting block, not its placeholder, inside the data of another block', function (): void {
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    $engine = makeRemote();
+    $inner = $engine->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then);
+
+    $outer = $engine->renderBlockLater('blocks/Section', ['inner' => "<div>{$inner}</div>", 'ctx' => []], $this->then);
+
+    expect($engine->resolve($outer))->toBe('[<p>Section</p>]')
+      ->and(Requests::$rounds)->toHaveCount(2)
+      ->and(array_column(Requests::$rounds[1]['requests'], 'data'))->toBe(['{"inner":"<div>[<p>Hero</p>]</div>","ctx":[]}']);
   });
 });

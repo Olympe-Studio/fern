@@ -8,9 +8,12 @@ use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
 use Fern\Core\Services\Gutenberg\Blocks;
+use Fern\Core\Services\Views\Engines\Remote;
 use Fern\Core\Services\Views\RenderingEngine;
 use Fern\Core\Services\Views\Views;
 use Tests\Fixtures\FakeWpCacheStorage;
+use WpOrg\Requests\Requests;
+use WpOrg\Requests\Response;
 
 /**
  * Stream wrapper whose files "exist" (url_stat succeeds) but cannot be opened,
@@ -151,6 +154,7 @@ beforeEach(function (): void {
 afterEach(function (): void {
   blocksResetFernDev();
   (new ReflectionProperty(Views::class, 'engine'))->setValue(null, null);
+  (new ReflectionProperty(Views::class, 'contentDepth'))->setValue(null, 0);
   exec('rm -rf ' . escapeshellarg($this->blocksRoot));
 });
 
@@ -721,4 +725,30 @@ describe('renderBlock', function (): void {
     'query string' => 'Hero?debug=1',
     'empty' => '',
   ]);
+
+  it('lets a block of the content wait for the parallel round, and filters its HTML once rendered', function (): void {
+    Requests::$rounds = [];
+    Requests::$answer = static fn (array $request): Response => new Response('<p>' . basename($request['url']) . '</p>');
+    Functions\when('wp_remote_retrieve_response_code')->alias(static fn (array $response): int => $response['response']['code']);
+    Functions\when('wp_remote_retrieve_body')->alias(static fn (array $response): string => $response['body']);
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    Config::getInstance()->setConfig([...Config::all(), 'rendering_engine' => new Remote(['protocol' => 'http', 'host' => 'bun', 'port' => 3000])]);
+    $filtered = [];
+    Filters\expectApplied('fern:gutenberg:render_block_html')->twice()->andReturnUsing(static function (string $html) use (&$filtered): string {
+      $filtered[] = $html;
+
+      return "<div>{$html}</div>";
+    });
+
+    Views::openContent('');
+    ob_start();
+    Blocks::renderBlock(['name' => 'acf/hero', 'data' => ['heading' => 'Hi']]);
+    Blocks::renderBlock(['name' => 'acf/faq', 'data' => []]);
+    $content = (string) ob_get_clean();
+
+    expect($filtered)->toBe([])
+      ->and(Views::closeContent($content))->toBe('<div><p>Hero</p></div><div><p>Faq</p></div>')
+      ->and($filtered)->toBe(['<p>Hero</p>', '<p>Faq</p>'])
+      ->and(Requests::$rounds)->toHaveCount(1);
+  });
 });

@@ -9,10 +9,13 @@ use Fern\Core\Services\Views\Engines\Remote;
 use Fern\Core\Services\Views\Views;
 use Tests\Fixtures\FakeRenderingEngine;
 use Tests\Fixtures\FakeWpCacheStorage;
+use WpOrg\Requests\Requests;
+use WpOrg\Requests\Response;
 
 function resetViewsEngine(): void {
   $property = new ReflectionProperty(Views::class, 'engine');
   $property->setValue(null, null);
+  (new ReflectionProperty(Views::class, 'contentDepth'))->setValue(null, 0);
 }
 
 beforeEach(function (): void {
@@ -222,5 +225,87 @@ describe('blocks with the Remote engine', function (): void {
 
     Views::render('Home');
     Views::render('Home');
+  });
+});
+
+describe('blocks of a content rendered in parallel', function (): void {
+  beforeEach(function (): void {
+    FakeWpCacheStorage::install(true);
+    Requests::$rounds = [];
+    Requests::$answer = static fn (array $request): Response => new Response('<p>' . basename($request['url']) . '</p>');
+    Functions\when('wp_remote_retrieve_response_code')->alias(static fn (array $response): int => $response['response']['code']);
+    Functions\when('wp_remote_retrieve_body')->alias(static fn (array $response): string => $response['body']);
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    Config::getInstance()->setConfig(['rendering_engine' => new Remote(['protocol' => 'http', 'host' => 'bun', 'port' => 3000])]);
+    $this->then = static fn (string $html): string => "[{$html}]";
+  });
+
+  it('hooks the content of WordPress, around do_blocks, only for the Remote engine', function (): void {
+    Filters\expectAdded('the_content')->once()->with([Views::class, 'openContent'], 8, 1);
+    Filters\expectAdded('the_content')->once()->with([Views::class, 'closeContent'], 9, 1);
+
+    Views::boot();
+
+    Config::getInstance()->setConfig(['rendering_engine' => new FakeRenderingEngine()]);
+    Views::boot();
+  });
+
+  it('renders the blocks of a content in one round once WordPress has rendered them, then applies the result filter', function (): void {
+    Context::set(['locale' => 'en']);
+    Filters\expectApplied('fern:core:views:result')->twice()->andReturnUsing(static fn (string $html): string => strtoupper($html));
+    Functions\expect('wp_remote_post')->never();
+
+    Views::openContent('<!-- wp:acf/hero /--><!-- wp:acf/faq /-->');
+    $content = Views::renderBlockLater('blocks/Hero', ['fields' => []], $this->then) . Views::renderBlockLater('blocks/Faq', ['fields' => []], $this->then);
+
+    expect(Requests::$rounds)->toBe([])
+      ->and(Views::closeContent($content))->toBe('[<P>HERO</P>][<P>FAQ</P>]')
+      ->and(Requests::$rounds)->toHaveCount(1)
+      ->and(array_column(Requests::$rounds[0]['requests'], 'data'))->toBe(['{"fields":[],"ctx":{"locale":"en"}}', '{"fields":[],"ctx":{"locale":"en"}}']);
+  });
+
+  it('renders a block right away outside the content', function (): void {
+    Functions\expect('wp_remote_post')->once()->andReturn(['response' => ['code' => 200], 'body' => '<p>Hero</p>']);
+
+    expect(Views::renderBlockLater('blocks/Hero', [], $this->then))->toBe('[<p>Hero</p>]')
+      ->and(Requests::$rounds)->toBe([]);
+  });
+
+  it('renders the blocks of a content found inside another one when the inner content is done', function (): void {
+    Functions\expect('wp_remote_post')->once()->andReturn(['response' => ['code' => 200], 'body' => '<p>Footer</p>']);
+    Views::openContent('outer');
+    $outer = Views::renderBlockLater('blocks/Hero', [], $this->then);
+    Views::openContent('inner');
+    $inner = Views::closeContent(Views::renderBlockLater('blocks/Faq', [], $this->then));
+    $after = Views::renderBlockLater('blocks/Cta', [], $this->then);
+
+    expect($inner)->toBe('[<p>Faq</p>]')
+      ->and(Views::closeContent($outer . $after))->toBe('[<p>Hero</p>][<p>Cta</p>]')
+      ->and(Requests::$rounds)->toHaveCount(2)
+      ->and(Views::renderBlockLater('blocks/Footer', [], $this->then))->toBe('[<p>Footer</p>]');
+  });
+
+  it('gives each content its own deadline, so a long process keeps rendering contents', function (): void {
+    Filters\expectApplied('fern:core:views:engines:remote_timeout')->andReturn(0.2);
+
+    Views::openContent('');
+    $first = Views::closeContent(Views::renderBlockLater('blocks/Hero', [], $this->then));
+    usleep(250_000);
+    Views::openContent('');
+    $second = Views::closeContent(Views::renderBlockLater('blocks/Faq', [], $this->then));
+
+    expect([$first, $second])->toBe(['[<p>Hero</p>]', '[<p>Faq</p>]'])
+      ->and(Requests::$rounds)->toHaveCount(2);
+  });
+
+  it('renders a block right away with another engine', function (): void {
+    $engine = new FakeRenderingEngine('<p>Hero</p>');
+    Config::getInstance()->setConfig(['rendering_engine' => $engine]);
+
+    Views::openContent('');
+
+    expect(Views::renderBlockLater('blocks/Hero', [], $this->then))->toBe('[<p>Hero</p>]')
+      ->and($engine->lastTemplate)->toBe('blocks/Hero')
+      ->and(Views::closeContent('x'))->toBe('x');
   });
 });

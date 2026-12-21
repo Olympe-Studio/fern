@@ -71,6 +71,10 @@ return new Reply(200, Views::render('Archive', [
 ]));
 ```
 
+### `Views::renderBlockLater(string $template, array $data, callable $then): string`
+
+Renders a block like `Views::render($template, $data, true)` and returns `$then($html)`. Inside a content, when the Remote engine renders blocks in parallel (see [Parallel block renders](#parallel-block-renders)), it returns a placeholder instead and calls `$then` once the HTML arrives; the result of `$then` replaces the placeholder. `Blocks::renderBlock()` uses it with the `fern:gutenberg:render_block_html` filter as `$then`.
+
 ### Template Resolution
 
 Templates are resolved based on the rendering engine configuration. With the typical Astro engine:
@@ -225,6 +229,24 @@ Filters::on('fern:core:views:engines:remote_cache_ttl', function (int $ttl, stri
 ```
 
 Return `0` to turn the cache off. Fern cannot tell when the rendering service changes: flush the object cache (or the `fern_cache_*` transients) when you deploy a new build of it, or send the build id in a header through `fern:core:views:engines:remote_headers`, which makes it part of the key. Turn the cache off for a block whose HTML depends on anything else than the data sent: the time, data the service fetches on its own, or response headers your code reads in the `http_response` filter (a cached block makes no request). A context value that changes on every request, like a timestamp, makes every block miss the cache.
+
+#### Parallel block renders
+
+By default each block makes its own blocking request, one after the other. Opt in to render the blocks of a content together:
+
+```php
+Filters::on('fern:core:views:engines:remote_parallel', '__return_true');
+```
+
+While WordPress renders the blocks of a content (`the_content`, from priority 8 to `do_blocks()` at priority 9), each Gutenberg block that Fern renders itself (`Blocks::renderBlock()`, without a `fern:gutenberg:render_block_override`) and that is not in the block cache prints a placeholder (`<!--fern:remote:…-->`). Right after `do_blocks()`, Fern sends all of them at once, in parallel (`WpOrg\Requests\Requests::request_multiple()`), then puts each HTML in place of its placeholder, after the `fern:core:views:result` and `fern:gutenberg:render_block_html` filters. The other `the_content` filters (`wptexturize`, shortcodes, `wp_filter_content_tags`…) and your theme's priority 9 callbacks see the final HTML, as before.
+
+- The page waits about as long as its slowest block, not the sum of its blocks.
+- A block that fails (no answer, error, answer outside 2xx) leaves its place empty and logs an error; the other blocks render.
+- The remote timeout (`fern:core:views:engines:remote_timeout`) is one deadline for all the rounds of a content (nested contents included), counted from its first round, not a delay per block. The next content gets the whole timeout again, so a long WP-CLI process keeps rendering.
+- `pre_http_request`, `http_api_debug` and `http_response` still see each request, as with `wp_remote_post()` (`http_request_args` and the `requests-*` actions do not run).
+- Each block is still its own request with its own context: a rendering service that offers a batch route could take the context once, Fern does not use one.
+
+What sees the placeholder instead of the HTML: WordPress's `render_block` filters for that block, a parent block that reads its inner HTML, and a `the_content` callback of priority 9 or less hooked before Fern boots (a plugin). Blocks rendered outside a content (a shortcode, `render_block()` in a controller, the editor preview) and blocks rendered by a `fern:gutenberg:render_block_override` keep rendering right away.
 
 ### VanillaEngine
 

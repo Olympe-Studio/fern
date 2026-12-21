@@ -428,7 +428,8 @@ final class Blocks extends Singleton {
   /* --------------------------------------------------------------------- */
 
   /**
-   * Default ACF render_callback referenced by block.json files. Outputs HTML.
+   * Default ACF render_callback referenced by block.json files. Outputs HTML, or a placeholder replaced with it right
+   * after `do_blocks()` when the Remote engine renders the blocks of a content in parallel.
    * Applications can completely override the rendering by hooking
    * `fern:gutenberg:render_block_override` and returning a non-null string.
    *
@@ -489,14 +490,11 @@ final class Blocks extends Singleton {
     $data = is_array($data) ? $data : [];
     /** @var array<string, mixed> $data */
 
-    if (!is_string($html)) {
-      $html = Views::render($view, $data, true);
-    }
-
     // Allow last-minute modification of produced HTML.
-    $html = Types::getSafeString(Filters::apply('fern:gutenberg:render_block_html', $html, $blockData));
+    $finish = static fn (string $html): string => Types::getSafeString(Filters::apply('fern:gutenberg:render_block_html', $html, $blockData));
 
-    echo $html;
+    // A block of a content may wait for one parallel round with the others: it prints a placeholder until then.
+    echo is_string($html) ? $finish($html) : Views::renderBlockLater($view, $data, $finish);
   }
 
   /**

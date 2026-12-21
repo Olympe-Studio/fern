@@ -11,6 +11,7 @@ use Fern\Core\Services\Gutenberg\Gutenberg;
 use Fern\Core\Services\I18N\I18N;
 use Fern\Core\Services\Mailer\Mailer;
 use Fern\Core\Services\Router\Router;
+use Fern\Core\Services\Views\Views;
 use Fern\Core\Services\Wordpress\Images;
 use Fern\Core\Services\Wordpress\Wordpress;
 use Fern\Core\Utils\Autoloader;
@@ -126,6 +127,8 @@ class Fern extends Singleton {
    */
   private static function boot(): void {
     I18N::boot();
+    // Before the theme's files, so its `the_content` callbacks of priority 9 run after Fern's.
+    Views::boot();
     Autoloader::load();
     Cache::boot();
 

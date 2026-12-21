@@ -52,10 +52,14 @@ sig: `boot(): void`
 # Remote engine
 sig: `new Remote(['protocol'=>'http','host'=>'bun','port'=>3000,'sslverify'=>false])`
 desc: POST JSON data to `<protocol>://<host>:<port>/<template>`, returns the HTML; non-2xx -> InvalidArgumentException
-filters: `fern:core:views:engines:remote_timeout` (float, 2.5)|`fern:core:views:engines:remote_headers` (arr)|`fern:core:views:engines:remote_cache_ttl` (int $ttl=3600, str $view, arr $data; 0 = no cache)
+filters: `fern:core:views:engines:remote_timeout` (float, 2.5)|`fern:core:views:engines:remote_headers` (arr)|`fern:core:views:engines:remote_cache_ttl` (int $ttl=3600, str $view, arr $data; 0 = no cache)|`fern:core:views:engines:remote_parallel` (bool, false)
 notes:
 - Block cache: `Views::render($view,$data,true)` (blocks, shortcodes) kept in the persistent Cache, prod only; key = view + all data sent (ctx included) + URL + headers; pages, empty answers and errors never cached
 - Flush the object cache at deploy of a new render build, or put the build id in a header; ttl 0 for blocks whose HTML depends on more than the data sent; a per-request ctx value (timestamp) makes every block miss
+- Parallel blocks (opt-in): `Filters::on('fern:core:views:engines:remote_parallel','__return_true')`. Inside `the_content` (prio 8 -> do_blocks at 9), `Blocks::renderBlock()` without override prints `<!--fern:remote:…-->` for each uncached block; right after do_blocks one `Requests::request_multiple()` round renders them, then `fern:core:views:result` + `fern:gutenberg:render_block_html` run on the HTML
+- Parallel: failed block -> '' + Logger::error, others render; remote_timeout = one deadline per outermost content from its first round (reset when it closes); pre_http_request/http_api_debug/http_response still run per request; no batch route (ctx sent per block)
+- Parallel: `render_block` filters, parent blocks and `the_content` callbacks hooked before Fern boot at prio <= 9 see the placeholder; shortcodes, overrides, blocks outside the content render right away
+- `Views::renderBlockLater(str $view, arr $data, callable $then): str` -> placeholder or `$then(html)`; `Views::boot()` hooks the_content (Remote engine only)
 
 # Template Resolution
 - `'HomePage'` -> `resources/src/pages/HomePage.astro`
