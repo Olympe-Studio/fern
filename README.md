@@ -55,8 +55,6 @@ my-theme/
 composer install
 ```
 
-Until 3.0.0 is published on Packagist, `^3.0` does not resolve: require `"fern/core": "dev-master"` instead.
-
 The `App\` namespace maps to the `App/` folder: Fern looks for your `App\App` class and your controllers there.
 
 `style.css` (WordPress needs its header to list the theme):
