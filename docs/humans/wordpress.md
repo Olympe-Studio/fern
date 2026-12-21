@@ -276,7 +276,7 @@ Events::on('fern:core:config:after_boot', function(Config $config): void {
 
 #### `fern:core:reply:has_been_sent`
 
-Triggered after reply is sent, just before exiting.
+Triggered after the reply is written, before Fern closes the connection and exits: what a listener prints still reaches the client.
 
 ```php
 Events::on('fern:core:reply:has_been_sent', function(Reply $reply): void {
@@ -421,6 +421,17 @@ Filters::on('fern:core:action:light_main_query', function(bool $light, WP_Query 
 ```
 
 ### Reply Filters
+
+#### `fern:core:reply:finish_request`
+
+After `fern:core:reply:has_been_sent`, `Reply::send()` and `Reply::redirect()` close the connection (`fastcgi_finish_request()` or `litespeed_finish_request()`), then exit: the `shutdown` hooks run after the client got its reply, and what they print is dropped. Return `false` to keep the connection open until they end, for a hook that prints into the page on `shutdown`, such as the Query Monitor panel. A hijacked reply never closes the connection.
+
+```php
+// Show the Query Monitor panel on Fern pages to the users who can see it
+Filters::on('fern:core:reply:finish_request', function(bool $finish): bool {
+    return $finish && !current_user_can('view_query_monitor');
+});
+```
 
 #### `fern:core:reply:headers`
 
@@ -676,6 +687,8 @@ Understanding when hooks fire:
 23. fern:core:reply:will_be_send filter
 24. Response sent
 25. fern:core:reply:has_been_sent event
+26. fern:core:reply:finish_request filter, connection closed
+27. shutdown hooks (after the client got the response)
 ```
 
 ---

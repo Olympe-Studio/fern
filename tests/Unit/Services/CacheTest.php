@@ -26,6 +26,34 @@ final class MemoInvokable {
 }
 
 /**
+ * One closure, in one file at one line, run by each class that uses the trait.
+ */
+trait MemoNamesItsClass {
+  public function memoName(): string {
+    return Cache::useMemo(fn (): string => static::class, ['same'])();
+  }
+}
+
+final class MemoFirstUser {
+  use MemoNamesItsClass;
+}
+
+final class MemoSecondUser {
+  use MemoNamesItsClass;
+}
+
+/**
+ * Writes a PHP file that returns the closure in $code, with the given modification time, and loads it.
+ */
+function loadClosureFile(string $file, string $code, int $mtime): Closure {
+  file_put_contents($file, "<?php return {$code};");
+  touch($file, $mtime);
+  clearstatcache();
+
+  return require $file;
+}
+
+/**
  * Ends the current request: the next Cache call starts with an empty in-memory cache.
  */
 function startNextRequest(): void {
@@ -238,20 +266,44 @@ describe('useMemo callback key generation', function (): void {
       ->toThrow(InvalidArgumentException::class, 'Failed to generate memo key: Dependencies must be serializable');
   });
 
-  it('throws when the closure source file cannot be read', function (): void {
-    // An eval()'d closure reports a synthetic filename, so file() fails inside
-    // generateMemoKey. Swallow the expected E_WARNING so the suite stays clean.
-    $closure = eval('return function () { return 42; };');
+  it('builds the key of a closure without reading its source file', function (): void {
+    $file = sys_get_temp_dir() . '/fern-memo-' . uniqid() . '.php';
+    $closure = loadClosureFile($file, 'static fn (): int => 42', 1_700_000_000);
+    unlink($file);
 
-    set_error_handler(static fn(): bool => true, E_WARNING);
+    expect(Cache::useMemo($closure, ['k'])())->toBe(42);
+  });
+
+  it('gives two closures of the same file their own entry', function (): void {
+    $first = Cache::useMemo(fn (): string => 'first', ['same']);
+    $second = Cache::useMemo(fn (): string => 'second', ['same']);
+
+    expect($first())->toBe('first')
+      ->and($second())->toBe('second');
+  });
+
+  it('gives one closure run by two classes (a trait or a parent method) an entry per class', function (): void {
+    expect((new MemoFirstUser())->memoName())->toBe(MemoFirstUser::class)
+      ->and((new MemoSecondUser())->memoName())->toBe(MemoSecondUser::class);
+  });
+
+  it('recomputes a persisted memo once the file of its closure changed', function (bool $objectCache): void {
+    FakeWpCacheStorage::install($objectCache);
+    $file = sys_get_temp_dir() . '/fern-memo-' . uniqid() . '.php';
 
     try {
-      expect(fn() => Cache::useMemo($closure, ['k']))
-        ->toThrow(InvalidArgumentException::class, 'Failed to generate memo key: Failed to read file');
+      $before = loadClosureFile($file, 'static fn (): string => "v1"', 1_700_000_000);
+      $first = Cache::useMemo($before, ['k'], 600, true)();
+      startNextRequest();
+      $after = loadClosureFile($file, 'static fn (): string => "v2"', 1_700_000_100);
+      $second = Cache::useMemo($after, ['k'], 600, true)();
     } finally {
-      restore_error_handler();
+      unlink($file);
     }
-  });
+
+    expect($first)->toBe('v1')
+      ->and($second)->toBe('v2');
+  })->with(['transients' => false, 'object cache' => true]);
 });
 
 describe('flush', function (): void {

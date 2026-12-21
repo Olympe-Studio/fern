@@ -26,7 +26,7 @@ desc: Memoize fn based on deps
 params: cb:callable:req|deps:arr:opt:invalidation deps|exp:int:opt|persist:bool:opt
 ret: callable:memoized fn
 throws: InvalidArgumentException:if deps not serializable
-notes: persisted memo found again only if deps are identical next request; never use `wp_cache_get_last_changed()` as dep (changes every request without ext object cache). A null result is memoized too
+notes: key = closure file + start/end lines + class it runs for (trait/parent: one entry per class) + deps, no file read; 2 closures on one line share a key (vary deps); persisted key also has the file mtime (edit -> recompute). persisted memo found again only if deps are identical next request; never use `wp_cache_get_last_changed()` as dep (changes every request without ext object cache). A null result is memoized too
 ex:
 ```php
 $getStats=Cache::useMemo(fn()=>$this->calcStats(),[$userId,$range],1800);

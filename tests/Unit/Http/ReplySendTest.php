@@ -15,6 +15,8 @@ namespace Fern\Core\Services\HTTP {
 
 namespace {
 
+use Brain\Monkey\Actions;
+use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Fern\Core\Errors\ReplyParsingError;
 use Fern\Core\Factory\Singleton;
@@ -23,12 +25,18 @@ use Fern\Core\Services\HTTP\Request;
 use Tests\Fixtures\FakeRequest;
 
 /**
- * Reply subclass whose terminate() seam throws instead of exiting, so send()
- * and redirect() can be exercised in-process.
+ * Reply subclass whose terminate() seam throws instead of exiting, and whose finishRequest() seam records the call
+ * instead of closing the connection, so send() and redirect() can be exercised in-process.
  */
 final class TerminatingReply extends Reply {
+  public bool $finished = false;
+
   protected function terminate(): never {
     throw new RuntimeException('terminated');
+  }
+
+  protected function finishRequest(): void {
+    $this->finished = true;
   }
 
   protected function outputBufferFloor(): int {
@@ -51,6 +59,8 @@ final class FlooredReply extends Reply {
   protected function terminate(): never {
     throw new RuntimeException('terminated');
   }
+
+  protected function finishRequest(): void {}
 }
 
 /**
@@ -234,7 +244,19 @@ describe('send', function (): void {
     $result = captureSend($reply);
 
     expect($result['output'])->toBe('')
+      ->and($reply->finished)->toBeFalse()
       ->and($result['terminated'])->toBeFalse();
+  });
+
+  it('keeps the connection open through the shutdown hooks when fern:core:reply:finish_request returns false', function (): void {
+    bindRequest(false);
+    $reply = new TerminatingReply(200, '<p>hi</p>', 'text/html');
+    Filters\expectApplied('fern:core:reply:finish_request')->once()->with(true, $reply)->andReturn(false);
+
+    $result = captureSend($reply);
+
+    expect($reply->finished)->toBeFalse()
+      ->and($result['terminated'])->toBeTrue();
   });
 
   it('overrides the body with the data passed to send()', function (): void {
@@ -268,16 +290,23 @@ describe('send', function (): void {
       ->and($reply->getBody())->toBe([]);
   });
 
-  it('finishes the FastCGI request on the action exit path', function (): void {
-    bindRequest(true);
-    Functions\when('fastcgi_finish_request')->justReturn(null);
-    $reply = new TerminatingReply(200, ['ok' => true]);
+  it('hands the reply to the client after has_been_sent, before the shutdown hooks', function (bool $isAction, mixed $body): void {
+    bindRequest($isAction);
+    $reply = new TerminatingReply(200, $body);
+    $finishedWhenSent = null;
+    Actions\expectDone('fern:core:reply:has_been_sent')->once()->whenHappen(static function () use ($reply, &$finishedWhenSent): void {
+      $finishedWhenSent = $reply->finished;
+    });
 
     $result = captureSend($reply);
 
-    expect(function_exists('fastcgi_finish_request'))->toBeTrue()
+    expect($finishedWhenSent)->toBeFalse()
+      ->and($reply->finished)->toBeTrue()
       ->and($result['terminated'])->toBeTrue();
-  });
+  })->with([
+    'page' => [false, '<p>hi</p>'],
+    'action' => [true, ['ok' => true]],
+  ]);
 });
 
 describe('applyTrailers', function (): void {
@@ -295,11 +324,16 @@ describe('applyTrailers', function (): void {
 });
 
 describe('redirect', function (): void {
-  it('calls wp_safe_redirect then terminates', function (): void {
+  it('calls wp_safe_redirect, hands the redirection to the client, then terminates', function (): void {
     bindRequest(false);
-    Functions\expect('wp_safe_redirect')->once()->with('/target', 302)->andReturn(true);
-
     $reply = new TerminatingReply(302, '', 'text/html');
+    $finishedWhenRedirected = null;
+    Functions\expect('wp_safe_redirect')->once()->with('/target', 302)->andReturnUsing(static function () use ($reply, &$finishedWhenRedirected): bool {
+      $finishedWhenRedirected = $reply->finished;
+
+      return true;
+    });
+
     $terminated = false;
 
     try {
@@ -308,7 +342,9 @@ describe('redirect', function (): void {
       $terminated = $e->getMessage() === 'terminated';
     }
 
-    expect($terminated)->toBeTrue();
+    expect($finishedWhenRedirected)->toBeFalse()
+      ->and($reply->finished)->toBeTrue()
+      ->and($terminated)->toBeTrue();
   });
 
   it('redirects with a 302 when the reply keeps its default 200 status', function (): void {
@@ -345,7 +381,8 @@ describe('redirect', function (): void {
       $terminated = $e->getMessage() === 'terminated';
     }
 
-    expect($terminated)->toBeFalse();
+    expect($terminated)->toBeFalse()
+      ->and($reply->finished)->toBeFalse();
   });
 });
 

@@ -35,11 +35,16 @@ class Request extends Singleton {
   private int $id;
 
   /**
-   * Holds the parsed request payload. Initialized to an empty string to avoid accessing an uninitialised typed property when the request does not contain a body.
+   * Holds the parsed request payload, read and decoded on first use (see parseBody()).
    *
    * @var RequestBody
    */
   private mixed $body = '';
+
+  /**
+   * @var bool Whether the payload has been read and decoded.
+   */
+  private bool $bodyParsed = false;
 
   /**
    * @var string The content type of the request.
@@ -131,8 +136,6 @@ class Request extends Singleton {
 
     $this->url = \untrailingslashit(\get_home_url()) . $this->requestedUri;
     $this->query = $this->parseUrlParams();
-
-    $this->parseBody();
   }
 
   /**
@@ -161,6 +164,8 @@ class Request extends Singleton {
    * @return UploadedFiles|null
    */
   public function getFiles(): ?array {
+    $this->parseBody();
+
     return $this->files;
   }
 
@@ -334,6 +339,8 @@ class Request extends Singleton {
    * @return mixed The parsed payload.
    */
   public function getBody(): mixed {
+    $this->parseBody();
+
     return $this->body;
   }
 
@@ -345,6 +352,8 @@ class Request extends Singleton {
    * @return mixed|null The parameter value or null if the parameter is not set.
    */
   public function getBodyParam(string $key) {
+    $this->parseBody();
+
     return $this->body[$key] ?? null;
   }
 
@@ -630,7 +639,7 @@ class Request extends Singleton {
   public function toArray(): array {
     return [
       'id' => $this->id,
-      'body' => $this->body,
+      'body' => $this->getBody(),
       'contentType' => $this->contentType,
       'headers' => $this->headers,
       'code' => $this->getCode(),
@@ -815,9 +824,16 @@ class Request extends Singleton {
   }
 
   /**
-   * Parse the incomming request body and sets its content type.
+   * Reads and decodes the incoming request body, once, on the first read of the body or the files: a request whose
+   * body Fern never reads (a REST or admin request) never copies or decodes it.
    */
   private function parseBody(): void {
+    if ($this->bodyParsed) {
+      return;
+    }
+
+    $this->bodyParsed = true;
+
     if ($this->contentType === '') {
       $this->body = [];
 

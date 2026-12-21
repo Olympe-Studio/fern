@@ -255,7 +255,7 @@ class Cache extends Singleton {
       int $expiration,
       bool $persist,
   ): mixed {
-    $key = $this->generateMemoKey($callback, $dependencies);
+    $key = $this->generateMemoKey($callback, $dependencies, $persist);
 
     return function (...$args) use ($key, $callback, $persist, $expiration) {
       $cached = $this->find($key, $persist);
@@ -284,33 +284,31 @@ class Cache extends Singleton {
    *
    * @param callable     $callback     The callback function to memoize
    * @param array<mixed> $dependencies Array of values that determine if cache should be invalidated
+   * @param bool         $persist      Whether the entry outlives the request
    *
    * @return string The generated cache key
    *
    * @throws InvalidArgumentException
    */
-  protected function generateMemoKey(callable $callback, array $dependencies): string {
+  protected function generateMemoKey(callable $callback, array $dependencies, bool $persist = false): string {
     try {
       if ($callback instanceof Closure) {
         $reflection = new ReflectionFunction($callback);
         $fileName = $reflection->getFileName();
-        $startLine = $reflection->getStartLine();
-        $endLine = $reflection->getEndLine();
 
-        if ($fileName !== false && $startLine !== false && $endLine !== false) {
-          $file = file($fileName);
-
-          if (!is_array($file)) {
-            throw new InvalidArgumentException('Failed to read file');
-          }
-
-          $code = implode('', array_slice($file, $startLine - 1, $endLine - $startLine + 1));
+        if ($fileName === false) {
+          $callbackKey = spl_object_hash($callback);
         } else {
-          $code = spl_object_hash($callback);
-        }
+          // Where the closure is written and the class it runs for (a trait or a parent method runs for several),
+          // without reading its file. A persisted entry also keys on the file's modification time, so a closure
+          // edited since an earlier request does not read the value of the old one.
+          $callbackKey = $fileName . ':' . $reflection->getStartLine() . '-' . $reflection->getEndLine()
+            . ':' . ($reflection->getClosureCalledClass()?->getName() ?? '');
 
-        // Include file name and lines to differentiate identical functions in different files
-        $callbackKey = $fileName . ':' . $startLine . ':' . $code;
+          if ($persist) {
+            $callbackKey .= ':' . (is_file($fileName) ? (string) filemtime($fileName) : '');
+          }
+        }
       } elseif (is_array($callback)) {
         // Handle array callbacks (e.g., [$object, 'method'])
         $target = $callback[0];

@@ -15,6 +15,7 @@ ret: int:WP obj ID (post/page/term)
 ## getBody
 sig: `getBody(): arr|str`
 ret: arr|str:parsed req body
+notes: read + decoded once, on first getBody/getBodyParam/getFiles/getAction; never if unread
 ---
 ## getBodyParam
 sig: `getBodyParam(str $key): mixed`
@@ -119,6 +120,7 @@ notes: arr body auto-sets application/json
 sig: `send(mixed $data=null): never`
 desc: Send response and exit
 ex: `$reply->send()`
+notes: after `fern:core:reply:has_been_sent`, closes the connection (fastcgi/litespeed_finish_request) then exits: shutdown hooks run after the client got the reply, their output is dropped. Opt out: filter `fern:core:reply:finish_request` -> false. Hijacked reply: nothing sent, nothing closed
 ---
 ## code
 sig: `code(int $code): self`
@@ -141,7 +143,7 @@ sig: `getHeader(str $key): mixed`
 ---
 ## redirect
 sig: `redirect(str $to): never`
-desc: Redirect and exit
+desc: Redirect, close the connection (like send), exit
 ex: `$reply->redirect('/login')`
 ---
 ## hijack

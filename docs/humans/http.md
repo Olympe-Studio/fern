@@ -166,7 +166,7 @@ $request->removeUrlParam('temp');
 
 #### `getBody(): array|string`
 
-Gets the parsed request body.
+Gets the parsed request body. Fern reads and decodes the body on the first call to `getBody()`, `getBodyParam()`, `getFiles()` or `getAction()`, once: a request whose body Fern never reads (a REST or admin request) does not pay for it.
 
 ```php
 // For JSON requests
@@ -488,6 +488,7 @@ $reply->send(['updated' => true]);
 **Notes:**
 - This method exits the script
 - Triggers `fern:core:reply:has_been_sent` event before exiting
+- Then hands the reply to the client and closes the connection (`fastcgi_finish_request()` under PHP-FPM, `litespeed_finish_request()` under LiteSpeed): the visitor gets the page without waiting for the `shutdown` hooks (WooCommerce session save, object cache writes, logs), which still run after. What a `shutdown` hook prints is dropped, and a header it sends never leaves. See [`fern:core:reply:finish_request`](./wordpress.md#ferncorereplyfinish_request) to keep the connection open
 - Automatically handles chunked transfer encoding if trailers are set
 
 ### Status Code
@@ -657,7 +658,7 @@ $reply->resetTrailers();
 
 #### `redirect(string $to, int $code = 302): never`
 
-Redirects to a URL and exits.
+Redirects to a URL and exits. Like `send()`, it closes the connection before the `shutdown` hooks run, so the browser follows the redirection without waiting for them.
 
 ```php
 $reply->redirect('https://example.com');

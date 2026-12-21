@@ -49,7 +49,7 @@ sig: `static removeHandlers(str|arr $filter): void`
 - `fern:core:before_boot` - before init
 - `fern:core:after_boot` - after init
 - `fern:core:config:after_boot` - after config
-- `fern:core:reply:has_been_sent` - after response
+- `fern:core:reply:has_been_sent` - after response written, before the connection closes
 
 ## Filters
 - `fern:core:config` - modify config
@@ -63,6 +63,7 @@ sig: `static removeHandlers(str|arr $filter): void`
 - `fern:core:action:light_main_query` - (bool $light, WP_Query $query) return false to keep found rows + meta/term priming of the main query on action requests
 - `fern:core:reply:headers` - modify headers
 - `fern:core:reply:will_be_send` - modify body
+- `fern:core:reply:finish_request` - (bool $finish, Reply $reply) default true: send()/redirect() close the connection before the shutdown hooks (fastcgi/litespeed_finish_request); return false to keep it open for a hook that prints on shutdown (Query Monitor panel)
 - `fern:core:file:disallowed_upload_extensions` - block exts
 - `fern:core:file:allowed_mime_types` - allow mimes
 

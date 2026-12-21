@@ -123,7 +123,7 @@ class Reply {
 
     $this->applyHeaders();
     wp_safe_redirect($to, $this->status >= 300 && $this->status < 400 ? $this->status : 302);
-    $this->terminate();
+    $this->end();
   }
 
   /**
@@ -474,12 +474,44 @@ class Reply {
      */
     Events::trigger('fern:core:reply:has_been_sent', $this);
 
-    // For action requests, end the request right away so nothing runs into the reply.
-    if ($req->isAction() && function_exists('fastcgi_finish_request')) {
-      fastcgi_finish_request();
+    $this->end();
+  }
+
+  /**
+   * Ends the request: hands the reply to the client first, then exits, which runs the shutdown hooks.
+   */
+  private function end(): never {
+    /**
+     * Whether the reply goes to the client before the shutdown hooks run. Return false to keep the connection
+     * open until they end, for a hook that prints into the response on shutdown (the Query Monitor panel).
+     *
+     * @param bool  $finish Default true.
+     * @param Reply $reply  The reply being sent.
+     */
+    if (Types::getSafeBool(Filters::apply('fern:core:reply:finish_request', true, $this))) {
+      $this->finishRequest();
     }
 
     $this->terminate();
+  }
+
+  /**
+   * Hands the reply to the client and closes the connection (PHP-FPM or LiteSpeed), so the client does not wait
+   * for the shutdown hooks (WooCommerce session save, object cache writes, logs). They still run, after it: what
+   * they print is dropped, and ignore_user_abort() keeps a large print from aborting the hooks after it.
+   *
+   * Isolated behind a method so tests can observe it without closing the test runner's output.
+   *
+   * @codeCoverageIgnore
+   */
+  protected function finishRequest(): void {
+    if (function_exists('fastcgi_finish_request')) {
+      ignore_user_abort(true);
+      fastcgi_finish_request();
+    } elseif (function_exists('litespeed_finish_request')) {
+      ignore_user_abort(true);
+      litespeed_finish_request();
+    }
   }
 
   /**

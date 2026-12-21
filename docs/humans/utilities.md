@@ -148,6 +148,8 @@ $getProducts = Cache::useMemo(
 $products = $getProducts();
 ```
 
+The key of a memoized closure is the file and lines where it is written, the class it runs for (a closure in a trait or a parent method gets one entry per class) and its dependencies; Fern does not read the file. Two closures written on the same line share their key: give them different dependencies. A persisted memo also keys on the modification time of the closure's file: editing that file computes the value again.
+
 A persisted memo is only found again when its dependencies are the same on the next request. Do not use `wp_cache_get_last_changed('posts')` as a dependency: without a persistent object cache, it changes on every request, so every request computes the value again and stores one more entry. To refresh a value when the content changes, use a key of your own and `Cache::delete()` (see [Invalidating on update](#invalidating-on-update)).
 
 A callback that returns `null` is memoized like any other value: it runs once for the life of its entry.
