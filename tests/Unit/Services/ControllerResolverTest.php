@@ -261,6 +261,7 @@ describe('boot', function (): void {
     setResolverDev(true);
     $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
 
     // Guarantee a valid controller is among the declared classes for the scan loop.
     class_exists(\Tests\Fixtures\Controllers\GoodViewController::class);
@@ -271,6 +272,26 @@ describe('boot', function (): void {
 
     expect($resolver->resolve('view', 'good-view'))
       ->toBe(\Tests\Fixtures\Controllers\GoodViewController::class);
+  });
+
+  it('builds the resolver on admin_menu to register the menus of the admin controllers', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    writeHijackAdminController($this->resolverRoot, 'MenuOnUse' . substr(md5(uniqid('', true)), 0, 8), 'menu-on-use');
+    $callbacks = [];
+    Functions\when('add_action')->alias(function (string $hook, callable $callback) use (&$callbacks): bool {
+      $callbacks[$hook] = $callback;
+
+      return true;
+    });
+
+    ControllerResolver::boot();
+
+    Functions\expect('add_menu_page')->once()
+      ->with('Cb Page', 'Cb Menu', 'manage_options', 'menu-on-use', Mockery::type('callable'), '', null);
+
+    ($callbacks['admin_menu'])();
   });
 });
 
@@ -687,6 +708,50 @@ describe('cache dependencies', function (): void {
     proc_close($process);
 
     expect($output)->toBe('scan,scan,cache,cache');
+  });
+
+  it('checks each file of a fresh routes cache once in production', function (): void {
+    setResolverDev(false);
+    $root = $this->resolverRoot = makeResolverRoot();
+    $unique = 'Once' . substr(md5(uniqid('', true)), 0, 8);
+    mkdir($root . '/App/Actions');
+    mkdir($root . '/App/Base');
+    mkdir($root . '/App/Controllers/Shop');
+    $trait = $root . '/App/Actions/' . $unique . 'Actions.php';
+    file_put_contents($trait, "<?php declare(strict_types=1);\nnamespace App\\Actions;\ntrait {$unique}Actions {\n  public function shared(): int { return 1; }\n}\n");
+    $parent = $root . '/App/Base/' . $unique . 'Base.php';
+    file_put_contents($parent, "<?php declare(strict_types=1);\nnamespace App\\Base;\nabstract class {$unique}Base extends \\Fern\\Core\\Factory\\Singleton {\n  public function inherited(): int { return 1; }\n}\n");
+    $child = $root . '/App/Controllers/Shop/' . $unique . 'Child.php';
+    file_put_contents($child, "<?php declare(strict_types=1);\nnamespace App\\Controllers\\Shop;\nuse Fern\\Core\\Services\\Controller\\Controller;\nuse Fern\\Core\\Services\\HTTP\\Reply;\nuse Fern\\Core\\Services\\HTTP\\Request;\nclass {$unique}Child extends \\App\\Base\\{$unique}Base implements Controller {\n  public static string \$handle = 'child';\n  public function handle(Request \$request): Reply { return new Reply(200, ''); }\n}\n");
+    require_once $trait;
+    require_once $parent;
+    writeControllerFile($root, $unique . 'Traited', 'traited', [], "  use \\App\\Actions\\{$unique}Actions;\n");
+    writeControllerFile($root, $unique . 'Plain', 'plain');
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    makeResolver();
+
+    \Fern\Core\Factory\Singleton::flushInstances();
+    Config::getInstance()->setConfig(['root' => $root]);
+    resetResolverStatics();
+
+    $resolver = null;
+    $accesses = \Tests\Fixtures\CountingFileWrapper::count(function () use (&$resolver): void {
+      $resolver = ControllerResolver::getInstance();
+    });
+    unset($accesses[$root . '/App/_routes_cache.fern.php']);
+
+    expect($resolver?->getCacheStats()['registry_loaded'])->toBeTrue()
+      ->and($accesses)->toEqual([
+        (string) (new ReflectionClass(\Fern\Core\Factory\Singleton::class))->getFileName() => 1,
+        $root . '/App/Controllers' => 1,
+        $root . '/App/Controllers/Shop' => 1,
+        $child => 1,
+        $parent => 1,
+        $trait => 1,
+        $root . '/App/Controllers/' . $unique . 'Traited.php' => 1,
+        $root . '/App/Controllers/' . $unique . 'Plain.php' => 1,
+      ]);
   });
 
   it('watches framework files that exist', function (): void {

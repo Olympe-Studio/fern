@@ -22,6 +22,7 @@ trait FlushesSingletons {
       'controllerTypeCache' => [],
       'controllerRegistry' => [],
       'registryLoaded' => false,
+      'booted' => false,
     ],
   ];
 

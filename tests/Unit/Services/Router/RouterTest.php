@@ -410,7 +410,7 @@ beforeEach(function (): void {
 });
 
 describe('boot', function (): void {
-  it('boots the resolver and hooks template_include and admin_menu only', function (): void {
+  it('hooks template_include and admin_menu only', function (): void {
     $this->routerRoot = makeRouterRoot();
     bindRouterRequest(new RouterFakeRequest());
 
@@ -432,6 +432,25 @@ describe('boot', function (): void {
       ->and($actions)->toContain('admin_menu')
       ->and($filters)->not->toContain('admin_init');
   });
+
+  it('reads no routes cache at boot, so a REST, AJAX or cron request never does', function (array $request): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'BootCost' . substr(md5(uniqid('', true)), 0, 8), 'boot-cost');
+    ControllerResolver::getInstance();
+    $this->flushSingletons();
+    Config::getInstance()->setConfig(['root' => $this->routerRoot]);
+    bindRouterRequest(new RouterFakeRequest($request));
+    Functions\when('add_filter')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
+
+    $accesses = \Tests\Fixtures\CountingFileWrapper::count(fn () => Router::boot());
+
+    expect(array_filter(array_keys($accesses), fn (string $path): bool => str_starts_with($path, $this->routerRoot)))->toBe([]);
+  })->with([
+    'REST' => [['rest' => true]],
+    'AJAX' => [['ajax' => true]],
+    'cron' => [['cron' => true]],
+  ]);
 
   it('registers the admin_init hook when the request is an action', function (): void {
     $this->routerRoot = makeRouterRoot();

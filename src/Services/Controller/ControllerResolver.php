@@ -83,6 +83,11 @@ class ControllerResolver extends Singleton {
   private static bool $registryLoaded = false;
 
   /**
+   * @var bool Whether boot() ran: the resolver then also registers, in development, the controllers declared elsewhere
+   */
+  private static bool $booted = false;
+
+  /**
    * @var array<string, int> Files the scanned controllers are built from (classes, parents, traits) and the controller directories, with their mtimes
    */
   private array $dependencies = [];
@@ -102,45 +107,34 @@ class ControllerResolver extends Singleton {
 
     // Auto-load registry in BOTH development and production
     $this->autoLoadRegistry();
+
+    // In development, when the registry was not loaded from the cache, also register the controllers declared elsewhere
+    if (self::$booted && Fern::isDev() && (self::$controllerRegistry === [] || !self::$registryLoaded)) {
+      foreach (get_declared_classes() as $className) {
+        $this->processClass($className);
+      }
+    }
   }
 
   /**
-   * Auto-load registry with optimized cache handling
+   * Loads the registry from the routes cache when it is fresh, else scans the controllers and rewrites the cache.
    */
   private function autoLoadRegistry(): void {
-    $cacheExists = file_exists($this->cacheFilePath);
-
-    // In production, prefer cache loading over regeneration
-    if (!Fern::isDev() && $cacheExists) {
-      if ($this->loadRegistryFromCacheFile()) {
-        return;
-      }
+    // In development, a framework or controller file newer than the cache also makes it stale.
+    if ((!Fern::isDev() || $this->isCacheFresh()) && $this->loadRegistryFromCacheFile()) {
+      return;
     }
 
-    // In development or when cache is missing/invalid
-    if ($cacheExists && $this->isCacheFresh()) {
-      if ($this->loadRegistryFromCacheFile()) {
-        return;
-      }
-    }
-
-    // Only regenerate when absolutely necessary
     $this->scanAndCacheControllers();
     $this->generateCacheFile();
   }
 
   /**
-   * Check if cache is fresh (optimized for production)
+   * Whether no framework or controller file is newer than the routes cache (development only).
    */
   private function isCacheFresh(): bool {
     if (!file_exists($this->cacheFilePath)) {
       return false;
-    }
-
-    // In production, trust the cache exists and is valid
-    // This eliminates expensive filesystem scanning
-    if (!Fern::isDev()) {
-      return true;
     }
 
     $cacheTime = filemtime($this->cacheFilePath);
@@ -496,7 +490,7 @@ PHP;
       return true;
     }
 
-    if (!file_exists($this->cacheFilePath) || !is_readable($this->cacheFilePath)) {
+    if (!is_readable($this->cacheFilePath)) {
       return false;
     }
 
@@ -519,7 +513,7 @@ PHP;
       /** @var array<string, ControllerRegistryEntry> $cachedControllers */
       $cachedControllers = $cached['controllers'];
 
-      if (!$this->cachedControllerFilesAreFresh($cachedControllers) || !$this->dependenciesAreFresh($cached['metadata']['dependencies'] ?? [])) {
+      if (!$this->trackedFilesAreFresh($cachedControllers, $cached['metadata']['dependencies'] ?? [])) {
         return false;
       }
 
@@ -540,57 +534,34 @@ PHP;
   }
 
   /**
-   * Validate cached controller paths without scanning the whole controller tree.
+   * Checks every file the cache was built from still has the modification time recorded at generation: the
+   * dependencies (controllers, their parents and traits, the controller directories) and each controller file.
+   * Each file is checked once, with one stat.
    *
    * @param array<string, array<string, mixed>> $controllers
    */
-  private function cachedControllerFilesAreFresh(array $controllers): bool {
+  private function trackedFilesAreFresh(array $controllers, mixed $dependencies): bool {
+    if (!is_array($dependencies)) {
+      return false;
+    }
+
     foreach ($controllers as $className => $info) {
       if (!isset($info['file_mtime'])) {
         return false;
       }
 
-      $path = $this->resolveCachedControllerPath($className, $info);
-      $mtime = file_exists($path) ? filemtime($path) : false;
-
-      if ($mtime === false || $mtime !== Types::getSafeInt($info['file_mtime'])) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  /**
-   * Checks the files and directories recorded at generation still have their recorded mtime.
-   */
-  private function dependenciesAreFresh(mixed $dependencies): bool {
-    if (!is_array($dependencies)) {
-      return false;
+      $path = isset($info['file_path']) ? Types::getSafeString($info['file_path']) : '';
+      $dependencies += [$path !== '' ? $path : $this->controllerPathForClass($className) => $info['file_mtime']];
     }
 
     foreach ($dependencies as $path => $mtime) {
-      $path = (string) $path;
-
-      if (!file_exists($path) || filemtime($path) !== $mtime) {
+      // A missing file fails the stat: the cache is stale.
+      if (@filemtime((string) $path) !== $mtime) {
         return false;
       }
     }
 
     return true;
-  }
-
-  /**
-   * @param array<string, mixed> $info
-   */
-  private function resolveCachedControllerPath(string $className, array $info): string {
-    $path = isset($info['file_path']) ? Types::getSafeString($info['file_path']) : '';
-
-    if ($path !== '' && file_exists($path)) {
-      return $path;
-    }
-
-    return $this->controllerPathForClass($className);
   }
 
   private function controllerPathForClass(string $className): string {
@@ -629,21 +600,16 @@ PHP;
   }
 
   /**
-   * Boots the ControllerResolver (optimized for production)
+   * Boots the ControllerResolver. It is built, and reads the routes cache, on first use only: by the router when
+   * WordPress renders a page or runs an action, on `admin_menu` for an admin page. A REST, AJAX or cron request
+   * never builds it.
    */
   public static function boot(): void {
-    $instance = self::getInstance();
+    self::$booted = true;
 
-    // In production, controllers are already cached - skip expensive scanning
-    // In development, only scan if registry is empty or incomplete
-    if (Fern::isDev() && (self::$controllerRegistry === [] || !self::$registryLoaded)) {
-      $declaredClasses = get_declared_classes();
-      foreach ($declaredClasses as $className) {
-        $instance->processClass($className);
-      }
-    }
-
-    Events::on('admin_menu', [$instance, 'registerAdminMenus'], 10, 0);
+    Events::on('admin_menu', static function (): void {
+      self::getInstance()->registerAdminMenus();
+    }, 10, 0);
   }
 
   /**
