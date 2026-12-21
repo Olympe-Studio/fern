@@ -6,6 +6,7 @@ namespace Fern\Core\Services\Views;
 
 use Fern\Core\Config;
 use Fern\Core\Context;
+use Fern\Core\Services\Views\Engines\Remote;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Filters;
 use InvalidArgumentException;
@@ -66,7 +67,8 @@ class Views {
     }
 
     /** @var array<string, mixed> $data */
-    $result = $engine->render($template, $data);
+    // The Remote engine renders blocks from the same routes as pages, and keeps their HTML in its block cache.
+    $result = $doingBlock && $engine instanceof Remote ? $engine->renderBlock($template, $data) : $engine->render($template, $data);
 
     /**
      * Allow result modification for views

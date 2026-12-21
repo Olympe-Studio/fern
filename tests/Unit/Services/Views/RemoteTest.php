@@ -2,7 +2,10 @@
 
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
+use Fern\Core\Factory\Singleton;
+use Fern\Core\Fern;
 use Fern\Core\Services\Views\Engines\Remote;
+use Tests\Fixtures\FakeWpCacheStorage;
 
 /*
  * The encode-failure branch of Remote::render is reached by forcing
@@ -122,7 +125,8 @@ describe('render success', function (): void {
     expect($engine->render('home', []))->toBe('ok');
   });
 
-  it('delegates renderBlock to render', function (): void {
+  it('renders a block from the same route as a page', function (): void {
+    FakeWpCacheStorage::install(true);
     Functions\expect('wp_remote_post')
         ->once()
         ->with('https://render.example.com:3000/my-block', Mockery::any())
@@ -229,5 +233,105 @@ describe('render payload', function (): void {
 
     expect($engine->render('home', ['excerpt' => substr('crème', 0, 3)]))->toBe('ok')
         ->and($sent)->toBe("{\"excerpt\":\"cr\u{FFFD}\"}");
+  });
+});
+
+describe('block cache', function (): void {
+  beforeEach(function (): void {
+    $this->storage = FakeWpCacheStorage::install(true);
+    Functions\when('wp_remote_retrieve_body')->alias(static fn (array $response): string => $response['body']);
+  });
+
+  it('renders a block again in a later request without calling the server', function (): void {
+    Functions\expect('wp_remote_post')->once()->andReturn(['body' => '<p>block</p>']);
+    $data = ['fields' => ['title' => 'Hi'], 'ctx' => ['locale' => 'en']];
+
+    expect(makeRemote()->renderBlock('blocks/Hero', $data))->toBe('<p>block</p>');
+
+    // A later request: only the persistent cache remains.
+    Singleton::flushInstances();
+
+    expect(makeRemote()->renderBlock('blocks/Hero', $data))->toBe('<p>block</p>');
+  });
+
+  it('asks the server again when the view, the block data, the context or the engine settings change', function (string $template, array $data, array $config, array $headers): void {
+    Functions\expect('wp_remote_post')->twice()->andReturn(['body' => '<p>first</p>'], ['body' => '<p>second</p>']);
+
+    expect(makeRemote()->renderBlock('blocks/Hero', ['fields' => ['title' => 'Hi'], 'ctx' => ['locale' => 'en']]))->toBe('<p>first</p>');
+
+    Singleton::flushInstances();
+
+    if ($headers !== []) {
+      Filters\expectApplied('fern:core:views:engines:remote_headers')->andReturn($headers);
+    }
+
+    expect(makeRemote($config)->renderBlock($template, $data))->toBe('<p>second</p>');
+  })->with([
+    'view' => ['blocks/Banner', ['fields' => ['title' => 'Hi'], 'ctx' => ['locale' => 'en']], [], []],
+    'block data' => ['blocks/Hero', ['fields' => ['title' => 'Bye'], 'ctx' => ['locale' => 'en']], [], []],
+    'context' => ['blocks/Hero', ['fields' => ['title' => 'Hi'], 'ctx' => ['locale' => 'fr']], [], []],
+    'server' => ['blocks/Hero', ['fields' => ['title' => 'Hi'], 'ctx' => ['locale' => 'en']], ['host' => 'other.example.com'], []],
+    'headers' => ['blocks/Hero', ['fields' => ['title' => 'Hi'], 'ctx' => ['locale' => 'en']], [], ['Content-Type' => 'application/json', 'Accept-Language' => 'fr']],
+  ]);
+
+  it('keeps a block render for an hour, or for the lifetime the filter returns for its view and data', function (): void {
+    Functions\when('wp_remote_post')->justReturn(['body' => '<p>block</p>']);
+    $data = ['fields' => ['title' => 'Hi'], 'ctx' => []];
+
+    makeRemote()->renderBlock('blocks/Hero', $data);
+
+    expect(array_column($this->storage->objects['fern-cache'], 'expiration'))->toBe([3600]);
+
+    Filters\expectApplied('fern:core:views:engines:remote_cache_ttl')->once()->with(3600, 'blocks/Banner', $data)->andReturn(120);
+    makeRemote()->renderBlock('blocks/Banner', $data);
+
+    expect(array_column($this->storage->objects['fern-cache'], 'expiration'))->toBe([3600, 120]);
+  });
+
+  it('renders every block when the lifetime filter returns 0', function (): void {
+    Filters\expectApplied('fern:core:views:engines:remote_cache_ttl')->twice()->andReturn(0);
+    Functions\expect('wp_remote_post')->twice()->andReturn(['body' => '<p>block</p>']);
+
+    makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]);
+    makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]);
+
+    expect($this->storage->objects)->toBe([]);
+  });
+
+  it('renders every block in development', function (): void {
+    (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, true);
+    Functions\expect('wp_remote_post')->twice()->andReturn(['body' => '<p>block</p>']);
+
+    makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]);
+    makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]);
+
+    expect($this->storage->objects)->toBe([]);
+  });
+
+  it('never keeps a page render', function (): void {
+    Functions\expect('wp_remote_post')->twice()->andReturn(['body' => '<html>page</html>']);
+
+    makeRemote()->render('Home', ['ctx' => []]);
+    makeRemote()->render('Home', ['ctx' => []]);
+
+    expect($this->storage->objects)->toBe([]);
+  });
+
+  it('does not keep an empty block render', function (): void {
+    Functions\expect('wp_remote_post')->twice()->andReturn(['body' => " \n"], ['body' => '<p>block</p>']);
+
+    expect(makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]))->toBe(" \n")
+      ->and(makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]))->toBe('<p>block</p>');
+  });
+
+  it('does not keep a failed block render', function (): void {
+    Functions\when('wp_remote_retrieve_response_code')->alias(static fn (array $response): int => $response['response']['code']);
+    Functions\expect('wp_remote_post')->twice()->andReturn(
+        ['response' => ['code' => 500], 'body' => 'Internal server error'],
+        ['response' => ['code' => 200], 'body' => '<p>block</p>'],
+    );
+
+    expect(fn (): string => makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]))->toThrow(InvalidArgumentException::class)
+      ->and(makeRemote()->renderBlock('blocks/Hero', ['ctx' => []]))->toBe('<p>block</p>');
   });
 });

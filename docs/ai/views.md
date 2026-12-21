@@ -49,6 +49,14 @@ sig: `renderBlock(str $block, arr $data=[]): str`
 ## boot
 sig: `boot(): void`
 
+# Remote engine
+sig: `new Remote(['protocol'=>'http','host'=>'bun','port'=>3000,'sslverify'=>false])`
+desc: POST JSON data to `<protocol>://<host>:<port>/<template>`, returns the HTML; non-2xx -> InvalidArgumentException
+filters: `fern:core:views:engines:remote_timeout` (float, 2.5)|`fern:core:views:engines:remote_headers` (arr)|`fern:core:views:engines:remote_cache_ttl` (int $ttl=3600, str $view, arr $data; 0 = no cache)
+notes:
+- Block cache: `Views::render($view,$data,true)` (blocks, shortcodes) kept in the persistent Cache, prod only; key = view + all data sent (ctx included) + URL + headers; pages, empty answers and errors never cached
+- Flush the object cache at deploy of a new render build, or put the build id in a header; ttl 0 for blocks whose HTML depends on more than the data sent; a per-request ctx value (timestamp) makes every block miss
+
 # Template Resolution
 - `'HomePage'` -> `resources/src/pages/HomePage.astro`
 - `'Admin/Settings'` -> `resources/src/pages/Admin/Settings.astro`

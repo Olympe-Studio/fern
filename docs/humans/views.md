@@ -189,24 +189,42 @@ Fern::defineConfig([
 
 ## Built-in Engines
 
-### RemoteEngine
+### Remote
 
-Communicates with an external rendering service (like Astro dev server).
+Sends each render to an external rendering service (like an Astro server) as a JSON `POST` to `<protocol>://<host>:<port>/<template>`, and returns the HTML it answers.
 
 ```php
-use Fern\Core\Services\Views\Engines\RemoteEngine;
+use Fern\Core\Services\Views\Engines\Remote;
 
-'rendering_engine' => new RemoteEngine([
-    'url' => 'http://bun:3000',
-    'timeout' => 2.5,
+'rendering_engine' => new Remote([
+    'protocol' => 'http',
+    'host' => 'bun',
+    'port' => 3000,
 ]),
 ```
 
 **Options:**
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `url` | `string` | Required | Rendering service URL |
-| `timeout` | `float` | `2.0` | Request timeout in seconds |
+| `protocol` | `string` | Required | `http` or `https` |
+| `host` | `string` | Required | Host of the rendering service |
+| `port` | `int` | Required | Port of the rendering service |
+| `sslverify` | `bool` | `false` | Verify the TLS certificate of the service |
+
+The request timeout (2.5 s) and headers (`Content-Type: application/json`) come from the `fern:core:views:engines:remote_timeout` and `fern:core:views:engines:remote_headers` filters. An answer outside 2xx throws an `InvalidArgumentException`.
+
+#### Block cache
+
+In production, the HTML of each block (a `Views::render()` with `$doingBlock = true`: Gutenberg blocks and shortcodes) is kept in the persistent cache (`Cache`, see [Utilities](./utilities.md#cache)) for one hour. The key covers the view, all the data sent (the context included), the service URL and the request headers: a page seen again makes no request for its unchanged blocks, and changing a block's data or the context renders it again. Pages are never cached, nor an empty answer or an error. Development (`Fern::isDev()`) renders every block.
+
+```php
+// Keep blocks for a day, and never cache the Calendly block.
+Filters::on('fern:core:views:engines:remote_cache_ttl', function (int $ttl, string $view, array $data): int {
+    return $view === 'blocks/Calendly' ? 0 : DAY_IN_SECONDS;
+}, 10, 3);
+```
+
+Return `0` to turn the cache off. Fern cannot tell when the rendering service changes: flush the object cache (or the `fern_cache_*` transients) when you deploy a new build of it, or send the build id in a header through `fern:core:views:engines:remote_headers`, which makes it part of the key. Turn the cache off for a block whose HTML depends on anything else than the data sent: the time, data the service fetches on its own, or response headers your code reads in the `http_response` filter (a cached block makes no request). A context value that changes on every request, like a timestamp, makes every block miss the cache.
 
 ### VanillaEngine
 

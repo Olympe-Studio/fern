@@ -1,10 +1,14 @@
 <?php declare(strict_types=1);
 
 use Brain\Monkey\Filters;
+use Brain\Monkey\Functions;
 use Fern\Core\Config;
 use Fern\Core\Context;
+use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Views\Engines\Remote;
 use Fern\Core\Services\Views\Views;
 use Tests\Fixtures\FakeRenderingEngine;
+use Tests\Fixtures\FakeWpCacheStorage;
 
 function resetViewsEngine(): void {
   $property = new ReflectionProperty(Views::class, 'engine');
@@ -147,7 +151,8 @@ describe('filter hooks', function (): void {
 
     Views::render('home', [], true);
 
-    expect($this->engine->lastTemplate)->toBe('home');
+    expect($this->engine->lastTemplate)->toBe('home')
+      ->and($this->engine->lastBlock)->toBeNull();
   });
 
   it('applies the data filter and passes the filtered data to the engine', function (): void {
@@ -187,5 +192,35 @@ describe('filter hooks', function (): void {
       ->andReturn(123);
 
     expect(Views::render('home'))->toBe('123');
+  });
+});
+
+describe('blocks with the Remote engine', function (): void {
+  beforeEach(function (): void {
+    FakeWpCacheStorage::install(true);
+    Functions\when('wp_remote_retrieve_response_code')->justReturn(200);
+    Functions\when('wp_remote_retrieve_body')->alias(static fn (array $response): string => $response['body']);
+    Config::getInstance()->setConfig(['rendering_engine' => new Remote(['protocol' => 'http', 'host' => 'bun', 'port' => 3000])]);
+  });
+
+  it('renders a block from the cache in a later request, with the same data and context', function (): void {
+    Functions\expect('wp_remote_post')->once()->andReturn(['body' => '<p>block</p>']);
+    Context::set(['locale' => 'en']);
+
+    expect(Views::render('blocks/Hero', ['fields' => ['title' => 'Hi']], true))->toBe('<p>block</p>');
+
+    $engine = (new ReflectionProperty(Views::class, 'engine'))->getValue();
+    Singleton::flushInstances();
+    Config::getInstance()->setConfig(['rendering_engine' => $engine]);
+    Context::set(['locale' => 'en']);
+
+    expect(Views::render('blocks/Hero', ['fields' => ['title' => 'Hi']], true))->toBe('<p>block</p>');
+  });
+
+  it('asks the server again for a page', function (): void {
+    Functions\expect('wp_remote_post')->twice()->andReturn(['body' => '<html>page</html>']);
+
+    Views::render('Home');
+    Views::render('Home');
   });
 });
