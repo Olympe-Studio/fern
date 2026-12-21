@@ -1,13 +1,14 @@
 <?php declare(strict_types=1);
 
 use Fern\Core\Services\Actions\Action;
-use Tests\Fixtures\FakeRequest;
+use Fern\Core\Testing\FernTest;
+use Fern\Core\Testing\TestRequest;
 
 /**
  * @param array<string, mixed> $body
  */
 function makeAction(array $body, string $contentType = 'application/json'): Action {
-  return new Action(new FakeRequest($body, $contentType));
+  return new Action(new TestRequest(body: $body, contentType: $contentType));
 }
 
 describe('name resolution', function (): void {
@@ -122,12 +123,12 @@ describe('argument access and mutation', function (): void {
 });
 
 describe('getCurrent', function (): void {
-  it('returns the memoized current action', function (): void {
-    $existing = makeAction(['action' => 'memoized']);
+  it('returns the action of the current request, parsed once', function (): void {
+    $request = new TestRequest(body: ['action' => 'memoized']);
+    FernTest::setCurrentRequest($request);
 
-    $property = new ReflectionProperty(Action::class, 'current');
-    $property->setValue(null, $existing);
-
-    expect(Action::getCurrent())->toBe($existing);
+    expect(Action::getCurrent())->toBe($request->getAction())
+      ->and(Action::getCurrent())->toBe(Action::getCurrent())
+      ->and(Action::getCurrent()->getName())->toBe('memoized');
   });
 });

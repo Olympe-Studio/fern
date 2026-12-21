@@ -29,6 +29,7 @@ pest()->extend(WPTestCase::class)->in(
   'Unit/Actions',
   'Unit/Models',
   'Unit/Cli',
+  'Unit/Testing',
   'Feature',
 );
 

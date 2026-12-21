@@ -7,8 +7,6 @@ namespace Fern\Core\Services\Actions;
 use Fern\Core\Services\HTTP\Request;
 
 class Action {
-  private static ?Action $current = null;
-
   private string|null $name;
 
   /** @var array<string, mixed> */
@@ -22,14 +20,10 @@ class Action {
   }
 
   /**
-   * Gets the current action instance.
+   * Gets the action of the current request.
    */
   public static function getCurrent(): Action {
-    if (is_null(self::$current)) {
-      self::$current = new Action(Request::getCurrent());
-    }
-
-    return self::$current;
+    return Request::getCurrent()->getAction();
   }
 
   /**

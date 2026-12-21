@@ -19,10 +19,9 @@ use Brain\Monkey\Actions;
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Fern\Core\Errors\ReplyParsingError;
-use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\HTTP\Reply;
-use Fern\Core\Services\HTTP\Request;
-use Tests\Fixtures\FakeRequest;
+use Fern\Core\Testing\FernTest;
+use Fern\Core\Testing\TestRequest;
 
 /**
  * Reply subclass whose terminate() seam throws instead of exiting, and whose finishRequest() seam records the call
@@ -64,20 +63,10 @@ final class FlooredReply extends Reply {
 }
 
 /**
- * Request double that lets each test control isAction().
+ * Makes the current request an action request or a page request.
  */
-final class ActionAwareRequest extends FakeRequest {
-  public function __construct(private bool $action = false) {}
-
-  public function isAction(): bool {
-    return $this->action;
-  }
-}
-
 function bindRequest(bool $isAction): void {
-  $fake = new ActionAwareRequest($isAction);
-  (new ReflectionProperty(Singleton::class, '_instances'))
-    ->setValue(null, [Request::class => $fake]);
+  FernTest::setCurrentRequest($isAction ? TestRequest::action('save') : TestRequest::page());
 }
 
 /**

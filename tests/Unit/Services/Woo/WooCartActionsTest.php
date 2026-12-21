@@ -2,10 +2,10 @@
 
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
-use Fern\Core\Services\Actions\Action;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Woo\WooCartActions;
+use Fern\Core\Testing\TestRequest;
 
 /**
  * Concrete host exposing the WooCartActions trait so its protected and private
@@ -13,20 +13,6 @@ use Fern\Core\Services\Woo\WooCartActions;
  */
 class CartActionsHost {
   use WooCartActions;
-}
-
-/**
- * Request double that bypasses the heavy Singleton constructor and returns a
- * caller-controlled Action. Request extends Singleton (final __wakeup) so it
- * cannot be mocked by Mockery; subclassing with a no-op constructor is the
- * reliable way to inject a controlled action.
- */
-class WooFakeRequest extends Request {
-  public function __construct(private Action $stubAction) {}
-
-  public function getAction(): Action {
-    return $this->stubAction;
-  }
 }
 
 /**
@@ -109,10 +95,7 @@ function cartHost(): CartActionsHost {
  * @param array<string, mixed> $args
  */
 function wooMakeRequest(array $args): Request {
-  $action = Mockery::mock(Action::class);
-  $action->shouldReceive('get')->andReturnUsing(static fn (string $key) => $args[$key] ?? null);
-
-  return new WooFakeRequest($action);
+  return TestRequest::action('cartAction', $args);
 }
 
 /**

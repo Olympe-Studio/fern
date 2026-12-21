@@ -58,6 +58,7 @@ class HomeController extends ViewController implements Controller {
 | Document | Description |
 |----------|-------------|
 | [CLI Commands](./cli.md) | WP-CLI scaffolding commands |
+| [Testing your theme](./testing.md) | Call actions and render pages in tests |
 
 ## Architecture
 

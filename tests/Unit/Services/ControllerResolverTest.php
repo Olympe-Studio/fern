@@ -4,6 +4,8 @@ use Brain\Monkey\Functions;
 use Fern\Core\Config;
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Services\Controller\ControllerResolver;
+use Fern\Core\Testing\FernTest;
+use Fern\Core\Testing\TestRequest;
 use Tests\Fixtures\FakeWpCacheStorage;
 
 if (!defined('ABSPATH')) {
@@ -241,20 +243,6 @@ PHP;
   require_once $path;
 
   return 'App\\Controllers\\' . $className;
-}
-
-/**
- * Binds a constructor-less Request instance as the current Request singleton so
- * Request::getCurrent() does not touch WordPress globals.
- */
-function bindFakeRequest(): void {
-  $request = (new ReflectionClass(\Fern\Core\Services\HTTP\Request::class))->newInstanceWithoutConstructor();
-
-  $property = new ReflectionProperty(\Fern\Core\Factory\Singleton::class, '_instances');
-  $instances = $property->getValue();
-  $instances = is_array($instances) ? $instances : [];
-  $instances[\Fern\Core\Services\HTTP\Request::class] = $request;
-  $property->setValue(null, $instances);
 }
 
 beforeEach(function (): void {
@@ -949,7 +937,7 @@ describe('admin menu registration', function (): void {
     expect($captured)->toBeCallable();
 
     // Invoke the generated callback: it must dispatch the controller's handle().
-    bindFakeRequest();
+    FernTest::setCurrentRequest(new TestRequest());
     $GLOBALS['__fern_admin_cb'] = 0;
     ($captured)();
 

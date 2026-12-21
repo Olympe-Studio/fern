@@ -111,6 +111,11 @@ class Request extends Singleton {
    */
   private ?bool $isArchive = null;
 
+  /**
+   * @var Action|null The action of this request, parsed from its body on first use
+   */
+  private ?Action $action = null;
+
   public function __construct() {
     parent::__construct();
 
@@ -191,10 +196,10 @@ class Request extends Singleton {
   }
 
   /**
-   * Gets the action from the request.
+   * Gets the action of this request, parsed from its body on first use.
    */
   public function getAction(): Action {
-    return Action::getCurrent();
+    return $this->action ??= new Action($this);
   }
 
   /**

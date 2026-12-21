@@ -26,6 +26,12 @@
 - `#[RequireCapabilities(['cap'])]` - check caps
 - `#[CacheReply(ttl:3600)]` - cache response (per logged-in user; guests need `varyBy` or `sharedByGuests:true`)
 
+### Testing
+- `FernTest::callAction(Ctrl::class, TestRequest::action(name,args,nonce))` - run an action like the browser, get its Reply (not sent)
+- `FernTest::render(Ctrl::class, TestRequest::page(url,id))` - call handle()
+- `FernTest::fakeViews()` - FakeEngine records renders
+- `FernTest::reset()` - between tests (keeps Config)
+
 ### Views
 - `Views::render('Template',arr)` - render with data
 - Context auto-merged into `$data['ctx']`
@@ -76,3 +82,4 @@
 - [utilities.md](./utilities.md) - Cache,JSON
 - [frontend.md](./frontend.md) - @ferndev/core,@ferndev/woo
 - [cli.md](./cli.md) - WP-CLI commands
+- [testing.md](./testing.md) - TestRequest,FernTest,FakeEngine

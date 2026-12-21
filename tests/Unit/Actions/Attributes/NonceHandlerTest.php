@@ -1,11 +1,10 @@
 <?php declare(strict_types=1);
 
 use Brain\Monkey\Functions;
-use Fern\Core\Services\Actions\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\NonceHandler;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
-use Tests\Fixtures\FakeRequest;
+use Fern\Core\Testing\TestRequest;
 
 class NonceHandlerSubject {
   #[Nonce('save_settings')]
@@ -23,14 +22,9 @@ function nonceAttribute(string $attributeClass): ReflectionAttribute {
   return $attributes[0];
 }
 
-function setCurrentAction(array $body): void {
-  $property = new ReflectionProperty(Action::class, 'current');
-  $property->setValue(null, new Action(new FakeRequest($body)));
-}
-
 describe('handle', function (): void {
   it('returns true when wp_verify_nonce validates the nonce', function (): void {
-    setCurrentAction(['action' => 'x', 'args' => ['_nonce' => 'abc123']]);
+    $request = new TestRequest(body: ['action' => 'x', 'args' => ['_nonce' => 'abc123']]);
 
     Functions\expect('wp_verify_nonce')
       ->once()
@@ -41,14 +35,14 @@ describe('handle', function (): void {
       nonceAttribute(Nonce::class),
       new NonceHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      $request,
     );
 
     expect($result)->toBeTrue();
   });
 
   it('names the nonce, says it is invalid and where it is expected when wp_verify_nonce rejects it', function (): void {
-    setCurrentAction(['action' => 'x', 'args' => ['_nonce' => 'bad']]);
+    $request = new TestRequest(body: ['action' => 'x', 'args' => ['_nonce' => 'bad']]);
 
     Functions\when('wp_verify_nonce')->justReturn(false);
 
@@ -56,14 +50,14 @@ describe('handle', function (): void {
       nonceAttribute(Nonce::class),
       new NonceHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      $request,
     );
 
     expect($result)->toBe("Nonce 'save_settings' invalid or expired: send wp_create_nonce('save_settings') as args._nonce (the third argument of callAction)");
   });
 
   it('says the nonce is missing, after verifying it as an empty string', function (): void {
-    setCurrentAction(['action' => 'x', 'args' => []]);
+    $request = new TestRequest(body: ['action' => 'x', 'args' => []]);
 
     Functions\expect('wp_verify_nonce')
       ->once()
@@ -74,7 +68,7 @@ describe('handle', function (): void {
       nonceAttribute(Nonce::class),
       new NonceHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      $request,
     );
 
     expect($result)->toStartWith("Nonce 'save_settings' missing:");
@@ -87,7 +81,7 @@ describe('handle', function (): void {
       nonceAttribute(RequireCapabilities::class),
       new NonceHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      new TestRequest(),
     );
 
     expect($result)->toBeTrue();

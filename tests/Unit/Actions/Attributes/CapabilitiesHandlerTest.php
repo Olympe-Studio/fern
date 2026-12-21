@@ -4,7 +4,7 @@ use Brain\Monkey\Functions;
 use Fern\Core\Services\Actions\Attributes\CapabilitiesHandler;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
-use Tests\Fixtures\FakeRequest;
+use Fern\Core\Testing\TestRequest;
 
 class CapabilitiesHandlerSubject {
   #[RequireCapabilities(['edit_posts', 'manage_options'])]
@@ -38,7 +38,7 @@ describe('handle', function (): void {
       capabilityAttribute(CapabilitiesHandlerSubject::class, RequireCapabilities::class),
       new CapabilitiesHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      new TestRequest(),
     );
 
     expect($result)->toBeTrue();
@@ -51,7 +51,7 @@ describe('handle', function (): void {
       capabilityAttribute(CapabilitiesHandlerSubject::class, RequireCapabilities::class),
       new CapabilitiesHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      new TestRequest(),
     );
 
     expect($result)->toBe('Missing required capability: edit_posts');
@@ -71,7 +71,7 @@ describe('handle', function (): void {
       capabilityAttribute(CapabilitiesHandlerSubject::class, RequireCapabilities::class),
       new CapabilitiesHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      new TestRequest(),
     );
 
     expect($result)->toBe('Missing required capability: manage_options');
@@ -84,7 +84,7 @@ describe('handle', function (): void {
       capabilityAttribute(CapabilitiesHandlerEmptySubject::class, RequireCapabilities::class),
       new CapabilitiesHandlerEmptySubject(),
       'method',
-      new FakeRequest([]),
+      new TestRequest(),
     );
 
     expect($result)->toBeString()->toContain('no capability');
@@ -97,7 +97,7 @@ describe('handle', function (): void {
       capabilityAttribute(CapabilitiesHandlerSubject::class, Nonce::class),
       new CapabilitiesHandlerSubject(),
       'method',
-      new FakeRequest([]),
+      new TestRequest(),
     );
 
     expect($result)->toBeTrue();

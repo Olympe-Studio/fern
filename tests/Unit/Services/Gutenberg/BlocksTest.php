@@ -153,8 +153,6 @@ beforeEach(function (): void {
 
 afterEach(function (): void {
   blocksResetFernDev();
-  (new ReflectionProperty(Views::class, 'engine'))->setValue(null, null);
-  (new ReflectionProperty(Views::class, 'contentDepth'))->setValue(null, 0);
   exec('rm -rf ' . escapeshellarg($this->blocksRoot));
 });
 

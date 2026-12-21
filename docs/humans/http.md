@@ -348,7 +348,7 @@ if ($request->is404()) {
 
 #### `getAction(): Action`
 
-Gets the Action object for processing frontend action calls.
+Gets the action of this request, parsed from its body on the first call.
 
 ```php
 $action = $request->getAction();
@@ -509,6 +509,14 @@ Aliases for `code()`.
 ```php
 $reply->status(201);
 $reply->statusCode(201);
+```
+
+#### `getStatus(): int`
+
+Gets the status code.
+
+```php
+$status = $reply->getStatus();
 ```
 
 ### Content Type
@@ -744,7 +752,7 @@ public function submitForm(Request $request): Reply {
     // ...
 }
 
-// Or directly
+// Or directly: the action of the current request
 $action = Action::getCurrent();
 ```
 

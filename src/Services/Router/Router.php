@@ -467,24 +467,38 @@ class Router extends Singleton {
   }
 
   /**
-   * Handles an action request.
+   * Handles an action request: runs the action and sends its reply.
    *
    * @param class-string<Controller> $ctr The controller to handle the action
-   *
-   * @throws ActionException
-   * @throws ActionNotFoundException
    */
   private function handleActionRequest(string $ctr): void {
+    $this->dispatchAction($ctr, true)?->send();
+  }
+
+  /**
+   * Runs an action of a controller for the current request and returns its reply, without sending it: the reply of
+   * the action, or the refusal (400, 403, 404) or the error (500) the router answers instead. Null when the action
+   * returns no Reply. `Fern\Core\Testing\FernTest::callAction()` calls it.
+   *
+   * @param class-string<Controller> $ctr The controller of the page the action is called from
+   */
+  public function runAction(string $ctr): ?Reply {
+    return $this->dispatchAction($ctr, false);
+  }
+
+  /**
+   * Runs an action of a controller, and returns the reply to send.
+   *
+   * @param class-string<Controller> $ctr  The controller to handle the action
+   * @param bool                     $send Send the reply of the action here, so a reply that fails to send answers 500
+   *
+   * @return Reply|null The refusal or the error, the reply of the action when it is not sent here, or null
+   */
+  private function dispatchAction(string $ctr, bool $send): ?Reply {
     $action = $this->request->getAction();
 
     if ($action->isBadRequest()) {
-      $reply = new Reply(400, 'Bad Request', 'text/plain');
-      $reply->send();
-
-      // @codeCoverageIgnoreStart
-      // Unreachable: Reply::send() on this non-hijacked reply always exit()s (or throws) and never returns to here.
-      return;
-      // @codeCoverageIgnoreEnd
+      return new Reply(400, 'Bad Request', 'text/plain');
     }
 
     try {
@@ -521,19 +535,23 @@ class Router extends Singleton {
 
       $reply = (new CacheHandler())->invoke($reflection, $controller, $this->request, $action);
 
-      if ($reply instanceof Reply) {
+      if ($reply instanceof Reply && $send) {
         $reply->send();
+
+        return null;
       }
+
+      return $reply instanceof Reply ? $reply : null;
     } catch (ActionNotFoundException $e) {
       // A client mistake, or a scanner probing action names: not a server error to log.
-      $this->refuse(404, $e->reason, $e->getMessage(), $ctr, $action->getName());
+      return $this->refusal(404, $e->reason, $e->getMessage(), $ctr, $action->getName());
     } catch (AttributeValidationException $e) {
       Logger::warning('Action attribute validation failed', [
         'exception' => get_class($e),
         'message' => $e->getMessage(),
       ]);
 
-      $this->refuse(403, $e->reason, $e->getMessage(), $ctr, $action->getName());
+      return $this->refusal(403, $e->reason, $e->getMessage(), $ctr, $action->getName());
     } catch (Throwable $e) {
       $errorId = $this->createErrorId('router_action');
       Logger::error('Router action execution failed', [
@@ -546,13 +564,12 @@ class Router extends Singleton {
         'line' => $e->getLine(),
       ]);
 
-      $reply = new Reply(500, "Internal Server Error. Reference: {$errorId}", 'text/plain');
-      $reply->send();
+      return new Reply(500, "Internal Server Error. Reference: {$errorId}", 'text/plain');
     }
   }
 
   /**
-   * Answers an action that does not run: 404 when it cannot run on this controller, 403 when an attribute
+   * The answer to an action that does not run: 404 when it cannot run on this controller, 403 when an attribute
    * refuses it. In development the JSON body says why; in production the body is the bare status text.
    *
    * @param int         $status  404 or 403
@@ -561,12 +578,10 @@ class Router extends Singleton {
    * @param string      $ctr     The resolved controller
    * @param string|null $name    The action name
    */
-  private function refuse(int $status, string $reason, string $message, string $ctr, ?string $name): void {
-    $reply = Fern::isDev()
+  private function refusal(int $status, string $reason, string $message, string $ctr, ?string $name): Reply {
+    return Fern::isDev()
       ? new Reply($status, $this->refusalDetails($reason, $message, $ctr, $name))
       : new Reply($status, $status === 403 ? 'Forbidden' : 'Not Found', 'text/plain');
-
-    $reply->send();
   }
 
   /**

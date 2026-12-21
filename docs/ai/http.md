@@ -52,7 +52,7 @@ sig: `hasCookie(str $name): bool`
 ---
 ## getAction
 sig: `getAction(): Action`
-ret: Action:current action obj
+ret: Action:the action of this request, parsed from its body once
 ---
 ## getMethod
 sig: `getMethod(): str`
@@ -125,6 +125,9 @@ notes: after `fern:core:reply:has_been_sent`, closes the connection (fastcgi/lit
 ## code
 sig: `code(int $code): self`
 desc: Set status code
+---
+## getStatus
+sig: `getStatus(): int`
 ---
 ## setBody
 sig: `setBody(mixed $body): self`

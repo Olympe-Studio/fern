@@ -12,20 +12,6 @@ use Tests\Fixtures\FakeWpCacheStorage;
 use WpOrg\Requests\Requests;
 use WpOrg\Requests\Response;
 
-function resetViewsEngine(): void {
-  $property = new ReflectionProperty(Views::class, 'engine');
-  $property->setValue(null, null);
-  (new ReflectionProperty(Views::class, 'contentDepth'))->setValue(null, 0);
-}
-
-beforeEach(function (): void {
-  resetViewsEngine();
-});
-
-afterEach(function (): void {
-  resetViewsEngine();
-});
-
 describe('getEngine via Config', function (): void {
   it('resolves the engine from config, boots it and caches it', function (): void {
     $engine = new FakeRenderingEngine('out');

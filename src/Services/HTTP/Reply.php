@@ -149,6 +149,13 @@ class Reply {
   }
 
   /**
+   * Gets the reply status code.
+   */
+  public function getStatus(): int {
+    return $this->status;
+  }
+
+  /**
    * Sets the reply status code.
    *
    * @param int $code The status code to set.

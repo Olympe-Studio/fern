@@ -10,7 +10,7 @@ use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\Cache;
 use Fern\Core\Utils\Types;
-use Tests\Fixtures\FakeRequest;
+use Fern\Core\Testing\TestRequest;
 use Tests\Fixtures\FakeWpCacheStorage;
 
 class CacheHandlerController {
@@ -77,9 +77,9 @@ class CacheHandlerController {
  * @param array<string, mixed> $body
  */
 function invokeCached(CacheHandlerController $controller, array $body): mixed {
-  $action = new Action(new FakeRequest($body));
+  $action = new Action(new TestRequest(body: $body));
 
-  return (new CacheHandler())->invoke(new ReflectionMethod($controller, $body['action']), $controller, new FakeRequest([]), $action);
+  return (new CacheHandler())->invoke(new ReflectionMethod($controller, $body['action']), $controller, new TestRequest(), $action);
 }
 
 beforeEach(function (): void {
@@ -92,7 +92,7 @@ describe('validation', function (): void {
     $controller = new CacheHandlerController();
     $attribute = (new ReflectionMethod($controller, 'build'))->getAttributes(CacheReply::class)[0];
 
-    $result = (new CacheHandler())->handle($attribute, $controller, 'build', new FakeRequest([]));
+    $result = (new CacheHandler())->handle($attribute, $controller, 'build', new TestRequest());
 
     expect($result)->toBeTrue()
       ->and($controller->calls)->toBe(0);
