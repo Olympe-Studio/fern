@@ -67,7 +67,7 @@ full list of every `fern:*` hook and config key: [../humans/reference.md](../hum
 - `fern:core:http:request:queried_object_id` - (int $id): int; Request::getCurrentId()/getId() when an ID was found
 - `fern:core:reply:headers` - (Reply $reply): Reply; Reply::send() only, before headers go out. Change the reply in place AND return it: the next callback receives what yours returns (a `: void` callback hands null on); final value ignored
 - `fern:core:reply:will_be_send` - (mixed $body, Reply $reply): mixed; JSON reply: array, encoded after; else cast to string
-- `fern:core:reply:finish_request` - (bool $finish=true, Reply $reply): bool; send()/redirect() close the connection before the shutdown hooks (fastcgi/litespeed_finish_request); false keeps it open for a hook that prints on shutdown (Query Monitor panel)
+- `fern:core:reply:finish_request` - (bool $finish=false, Reply $reply): bool; true: send() of a page closes the connection before the shutdown hooks (fastcgi/litespeed_finish_request), their output, cookies and headers are lost (WooCommerce sets cart cookies and saves its session on shutdown). Never for an action reply or redirect()
 - `fern:core:file:disallowed_upload_extensions` - (arr $extensions): arr
 - `fern:core:file:allowed_mime_types` - (arr $types): arr; File::upload()
 

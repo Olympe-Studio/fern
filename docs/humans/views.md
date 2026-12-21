@@ -244,7 +244,7 @@ The body of the `POST` is the JSON of the data (the context in `ctx`). The reque
 
 #### Block cache
 
-In production, the HTML of each block (a `Views::render()` with `$doingBlock = true`: Gutenberg blocks and shortcodes) is kept in the persistent cache (`Cache`, see [Utilities](./utilities.md#cache)) for one hour. The key covers the view, all the data sent (the context included), the service URL and the request headers: a page seen again makes no request for its unchanged blocks, and changing a block's data or the context renders it again. Pages are never cached, nor an empty answer or an error. Development (`Fern::isDev()`) renders every block.
+In production, on a site with a persistent object cache (Redis, Memcached), the HTML of each block (a `Views::render()` with `$doingBlock = true`: Gutenberg blocks and shortcodes) is kept in the persistent cache (`Cache`, see [Utilities](./utilities.md#cache)) for one hour. Without a persistent object cache the block cache is off by default: each entry would be a row of `wp_options`, and a context that changes on every request would write rows nobody reads; return a lifetime from the filter below to turn it on. The HTML is not kept in the memory of the PHP process, which a long process (WP-CLI) would fill. The key covers the view, all the data sent (the context included), the service URL and the request headers: a page seen again makes no request for its unchanged blocks, and changing a block's data or the context renders it again. Pages are never cached, nor an empty answer or an error. Development (`Fern::isDev()`) renders every block.
 
 ```php
 use Fern\Core\Wordpress\Filters;
@@ -255,7 +255,7 @@ Filters::on('fern:core:views:engines:remote_cache_ttl', function (int $ttl, stri
 }, 10, 3);
 ```
 
-Return `0` to turn the cache off. Fern cannot tell when the rendering service changes: flush the object cache (or the `fern_cache_*` transients) when you deploy a new build of it, or send the build id in a header through `fern:core:views:engines:remote_headers`, which makes it part of the key. Turn the cache off for a block whose HTML depends on anything else than the data sent: the time, data the service fetches on its own, or response headers your code reads in the `http_response` filter (a cached block makes no request). A context value that changes on every request, like a timestamp, makes every block miss the cache.
+The filter receives `3600` with a persistent object cache and `0` without. Return `0` to turn the cache off. Fern cannot tell when the rendering service changes: flush the object cache (or the `fern_cache_*` transients) when you deploy a new build of it, or send the build id in a header through `fern:core:views:engines:remote_headers`, which makes it part of the key. Turn the cache off for a block whose HTML depends on anything else than the data sent: the time, data the service fetches on its own, or response headers your code reads in the `http_response` filter (a cached block makes no request). A context value that changes on every request, like a timestamp, makes every block miss the cache.
 
 #### Parallel block renders
 

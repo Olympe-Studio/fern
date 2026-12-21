@@ -123,7 +123,8 @@ class Reply {
 
     $this->applyHeaders();
     wp_safe_redirect($to, $this->status >= 300 && $this->status < 400 ? $this->status : 302);
-    $this->end();
+    // The shutdown hooks run before the client follows the redirection: they set cookies and save the session.
+    $this->terminate();
   }
 
   /**
@@ -481,21 +482,26 @@ class Reply {
      */
     Events::trigger('fern:core:reply:has_been_sent', $this);
 
-    $this->end();
+    $this->end($req);
   }
 
   /**
-   * Ends the request: hands the reply to the client first, then exits, which runs the shutdown hooks.
+   * Ends the request: exits, which runs the shutdown hooks, after handing a page to the client when the site opts in.
+   *
+   * @param Request $req The current request
    */
-  private function end(): never {
+  private function end(Request $req): never {
     /**
-     * Whether the reply goes to the client before the shutdown hooks run. Return false to keep the connection
-     * open until they end, for a hook that prints into the response on shutdown (the Query Monitor panel).
+     * Whether a page goes to the client before the shutdown hooks run. Off by default: a shutdown hook can still
+     * set a cookie or a header (WooCommerce sets its cart cookies on `shutdown`), print into the page (the Query
+     * Monitor panel) or save a session the next request reads (WooCommerce saves its session on `shutdown`).
+     * Return true on a site whose shutdown hooks do none of that for pages. An action reply and a redirection
+     * always wait for the shutdown hooks.
      *
-     * @param bool  $finish Default true.
+     * @param bool  $finish Default false.
      * @param Reply $reply  The reply being sent.
      */
-    if (Types::getSafeBool(Filters::apply('fern:core:reply:finish_request', true, $this))) {
+    if (!$req->isAction() && Types::getSafeBool(Filters::apply('fern:core:reply:finish_request', false, $this))) {
       $this->finishRequest();
     }
 
@@ -503,9 +509,9 @@ class Reply {
   }
 
   /**
-   * Hands the reply to the client and closes the connection (PHP-FPM or LiteSpeed), so the client does not wait
-   * for the shutdown hooks (WooCommerce session save, object cache writes, logs). They still run, after it: what
-   * they print is dropped, and ignore_user_abort() keeps a large print from aborting the hooks after it.
+   * Hands the page to the client and closes the connection (PHP-FPM or LiteSpeed), so the client does not wait
+   * for the shutdown hooks (object cache writes, logs). They still run, after it: what they print is dropped, a
+   * cookie or a header they set is lost, and ignore_user_abort() keeps a large print from aborting the hooks after it.
    *
    * Isolated behind a method so tests can observe it without closing the test runner's output.
    *

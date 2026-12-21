@@ -323,13 +323,58 @@ describe('flush', function (): void {
     expect(Cache::get('mem'))->toBeNull();
   });
 
-  it('flushes the whole object cache when it cannot flush one group', function (): void {
-    FakeWpCacheStorage::install(objectCache: true);
-    Functions\when('wp_cache_supports')->justReturn(false);
+  it('leaves the rest of an object cache that cannot flush one group, and never reads the entries written before', function (): void {
+    $storage = FakeWpCacheStorage::install(objectCache: true, flushGroup: false);
     Functions\expect('wp_cache_flush_group')->never();
-    Functions\expect('wp_cache_flush')->once()->andReturn(true);
+    Functions\expect('wp_cache_flush')->never();
+    $storage->objects['posts']['42'] = ['value' => 'a post', 'expiration' => 0];
+    Cache::set('api:rates', 'old', true, 600);
+    startNextRequest();
+
+    expect(Cache::get('api:rates'))->toBe('old');
 
     Cache::flush();
+
+    expect(Cache::get('api:rates'))->toBeNull();
+
+    startNextRequest();
+
+    expect(Cache::get('api:rates'))->toBeNull()
+      ->and($storage->objects['posts']['42']['value'])->toBe('a post');
+
+    Cache::set('api:rates', 'new', true, 600);
+    startNextRequest();
+
+    expect(Cache::get('api:rates'))->toBe('new');
+  });
+
+  it('flushes the entries other requests still see, on an object cache that cannot flush one group', function (): void {
+    FakeWpCacheStorage::install(objectCache: true, flushGroup: false);
+    Cache::set('api:rates', 'old', true, 600);
+    startNextRequest();
+    Cache::flush();
+
+    // Another PHP process, started before the flush, then reading after it.
+    startNextRequest();
+
+    expect(Cache::get('api:rates'))->toBeNull();
+  });
+
+  it('reads where the entries are once per request, on an object cache that cannot flush one group', function (): void {
+    $storage = FakeWpCacheStorage::install(objectCache: true, flushGroup: false);
+    Cache::set('a', 1, true, 600);
+    Cache::set('b', 2, true, 600);
+    Cache::set('c', 3, true, 600);
+    startNextRequest();
+    $reads = 0;
+    Functions\when('wp_cache_get')->alias(static function (int|string $key, string $group = '') use ($storage, &$reads): mixed {
+      $reads++;
+
+      return $storage->objects[$group][(string) $key]['value'] ?? false;
+    });
+
+    expect([Cache::get('a'), Cache::get('b'), Cache::get('c')])->toBe([1, 2, 3])
+      ->and($reads)->toBe(4);
   });
 
   it('deletes every Fern cache transient in one query without a persistent object cache', function (): void {

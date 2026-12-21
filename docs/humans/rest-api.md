@@ -199,7 +199,7 @@ Without `useFernReply` it is a `WP_Error` `rest_error` with the same message, st
 
 ## Hooks
 
-`API` applies no `fern:*` hook of its own. It uses WordPress's `rest_api_init` action to register the routes. With `useFernReply`, the `Reply` it sends goes through `fern:core:reply:headers`, `fern:core:reply:will_be_send`, `fern:core:reply:has_been_sent` and `fern:core:reply:finish_request`, like any reply.
+`API` applies no `fern:*` hook of its own. It uses WordPress's `rest_api_init` action to register the routes. With `useFernReply`, the `Reply` it sends goes through `fern:core:reply:headers`, `fern:core:reply:will_be_send`, `fern:core:reply:has_been_sent` and `fern:core:reply:finish_request`, like any page reply.
 
 ## Configuration keys
 

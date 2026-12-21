@@ -73,7 +73,7 @@ Scans `App/` and writes the files Fern generates: the routes cache (`routes.php`
 wp fern:cache:warm
 ```
 
-They live outside the theme, in `wp-content/cache/fern/<hash of the theme root>/`, or in the folder set by the `core.cache_dir` config. Fern writes them on its own when they are missing, but run this command at deploy, once the new code is in place and **before PHP-FPM restarts**: an opcache that never revalidates timestamps (`opcache.validate_timestamps=0`) keeps serving the files it compiled until then. Run it as a user that can write the folder; the command fails when it cannot.
+They live outside the theme, in `wp-content/cache/fern/<hash of the theme root>/`, or in the folder set by the `core.cache_dir` config. Fern writes them on its own when they are missing (in production, `includes.php` is only written when missing: a new `App/_*.php` file is not loaded until this command runs, a deleted one is skipped), but run this command at deploy, once the new code is in place and **before PHP-FPM restarts**: an opcache that never revalidates timestamps (`opcache.validate_timestamps=0`) keeps serving the files it compiled until then. Run it as a user that can write the folder; the command fails when it cannot.
 
 ### fern:cache:clear
 

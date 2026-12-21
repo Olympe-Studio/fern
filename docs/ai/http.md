@@ -173,7 +173,7 @@ notes: Content-Type gets `; charset=<blog_charset>` unless it has one. JSON type
 sig: `send(mixed $data=null): void`
 desc: Send and exit; returns only if hijacked (nothing sent)
 ex: `$reply->send()`
-notes: router sends what handle()/actions return; call it only outside the router. Order: $data replaces body -> action request (current req isAction): header `X-FERN-ACTION-REPLY: 1` -> filter `fern:core:reply:headers` (Reply) -> headers, Content-Type, status -> filter `fern:core:reply:will_be_send` (body, Reply) -> JSON encode or string cast -> action request: drop buffered output -> write body (chunked if Transfer-Encoding: chunked, then trailers) -> event `fern:core:reply:has_been_sent` (Reply) -> filter `fern:core:reply:finish_request` (bool true, Reply): true -> ignore_user_abort + fastcgi/litespeed_finish_request (shutdown hooks run after client got reply, their output/headers dropped) -> exit
+notes: router sends what handle()/actions return; call it only outside the router. Order: $data replaces body -> action request (current req isAction): header `X-FERN-ACTION-REPLY: 1` -> filter `fern:core:reply:headers` (Reply) -> headers, Content-Type, status -> filter `fern:core:reply:will_be_send` (body, Reply) -> JSON encode or string cast -> action request: drop buffered output -> write body (chunked if Transfer-Encoding: chunked, then trailers) -> event `fern:core:reply:has_been_sent` (Reply) -> page only: filter `fern:core:reply:finish_request` (bool false, Reply): true -> ignore_user_abort + fastcgi/litespeed_finish_request (shutdown hooks run after client got reply, their output/headers/cookies dropped) -> exit
 ---
 ## code / status / statusCode
 sig: `code(int $code): Reply` `status(int $code): Reply` `statusCode(int $code): Reply`
@@ -200,7 +200,7 @@ notes: any trailer -> send() adds Transfer-Encoding: chunked + Trailer header, w
 ---
 ## redirect
 sig: `redirect(str $to)` (no status param)
-desc: status = reply status if 3xx else 302; sends reply headers, wp_safe_redirect() (host not in `allowed_redirect_hosts` -> admin_url()), filter `fern:core:reply:finish_request`, exit. No `fern:core:reply:headers`, no has_been_sent. Hijacked: returns, does nothing
+desc: status = reply status if 3xx else 302; sends reply headers, wp_safe_redirect() (host not in `allowed_redirect_hosts` -> admin_url()), exit (shutdown hooks run before the client follows; no `fern:core:reply:finish_request`). No `fern:core:reply:headers`, no has_been_sent. Hijacked: returns, does nothing
 ex: `(new Reply(301))->redirect('/new/')`
 ---
 ## hijack / resetHijack
@@ -331,6 +331,6 @@ desc: `ALLOWED_MIME_TYPES` (images incl. webp/avif, no svg; pdf/office/txt/csv/r
 - `fern:core:reply:headers` - filter (Reply $reply); send() only; final value ignored but next callback gets previous return: return $reply
 - `fern:core:reply:will_be_send` - filter (mixed $body, Reply $reply): body; JSON -> arr encoded after, else cast to string
 - `fern:core:reply:has_been_sent` - event (Reply $reply); send(), after body, before connection closes
-- `fern:core:reply:finish_request` - filter (bool $finish=true, Reply $reply): bool; send() and redirect(); false keeps connection open for shutdown hooks
+- `fern:core:reply:finish_request` - filter (bool $finish=false, Reply $reply): bool; send() of a page only; true closes the connection before the shutdown hooks
 - `fern:core:file:disallowed_upload_extensions` - filter (arr $extensions): arr
 - `fern:core:file:allowed_mime_types` - filter (arr $types): arr; upload()

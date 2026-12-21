@@ -175,7 +175,7 @@ Cache::delete('fern:action:cache:my_custom_key:user:7');
 #### `Cache::flush(): void`
 
 Clears the in-memory cache and every persistent entry Fern stored:
-- with a persistent object cache, the `fern-cache` group (`wp_cache_flush_group()`); a backend that cannot flush one group has its whole object cache flushed (`wp_cache_flush()`);
+- with a persistent object cache, the `fern-cache` group (`wp_cache_flush_group()`). On a backend that cannot flush one group, Fern starts a new generation of entries instead: the key of each entry starts with a generation stored in the object cache (read once per request), `flush()` replaces it, and the entries of the old generation are never read again and expire. The rest of the object cache is left alone;
 - without one, every `fern_cache_*` transient, in one SQL query.
 
 Entries of `#[CacheReply]` go too. To drop one entry, prefer `Cache::delete()`.

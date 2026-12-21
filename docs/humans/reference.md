@@ -107,7 +107,7 @@ Register them with `Filters::on()` / `Events::on()` (`Fern\Core\Wordpress`), or 
 | `fern:core:views:result` | filter | `string $html` | The HTML of every render |
 | `fern:core:views:engines:remote_timeout` | filter | `float $seconds` (`2.5`) | Timeout of a Remote render |
 | `fern:core:views:engines:remote_headers` | filter | `array $headers` | Headers of a Remote render request |
-| `fern:core:views:engines:remote_cache_ttl` | filter | `int $ttl` (`3600`), `string $template`, `array $data` | Lifetime of a cached Remote block render; under 1 turns it off. Not applied in development |
+| `fern:core:views:engines:remote_cache_ttl` | filter | `int $ttl` (`3600` with a persistent object cache, else `0`), `string $template`, `array $data` | Lifetime of a cached Remote block render; under 1 turns it off. Not applied in development |
 | `fern:core:views:engines:remote_parallel` | filter | `bool $parallel` (`false`) | `true` renders the blocks of a content in parallel. See [Views](./views.md#parallel-block-renders) |
 
 ### Reply
@@ -117,7 +117,7 @@ Register them with `Filters::on()` / `Events::on()` (`Fern\Core\Wordpress`), or 
 | `fern:core:reply:headers` | filter | `Reply $reply` | Change the reply in place (its return value is ignored, but return the `Reply` for the next callback) |
 | `fern:core:reply:will_be_send` | filter | `mixed $body`, `Reply $reply` | The body before it is encoded and sent |
 | `fern:core:reply:has_been_sent` | event | `Reply $reply` | After the body is written, before the connection closes |
-| `fern:core:reply:finish_request` | filter | `bool $finish` (`true`), `Reply $reply` | `false` keeps the connection open while the `shutdown` hooks run |
+| `fern:core:reply:finish_request` | filter | `bool $finish` (`false`), `Reply $reply` | `true` hands a page to the client before the `shutdown` hooks run (not an action reply, not a redirection) |
 
 ### Files
 

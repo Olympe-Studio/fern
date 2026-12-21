@@ -192,6 +192,23 @@ describe('load in production', function (): void {
   });
 });
 
+describe('a deploy that deletes an underscore file', function (): void {
+  it('loads the others from an includes.php written before the deploy', function (): void {
+    $this->autoloaderRoot = makeAutoloaderRoot();
+    (new ReflectionProperty(\Fern\Core\Fern::class, 'isDev'))->setValue(null, false);
+
+    $marker = 'FERN_KEPT_' . strtoupper(substr(md5(uniqid('', true)), 0, 8));
+    writeFile($this->autoloaderRoot, 'App/_gone.php', "<?php\n");
+    writeFile($this->autoloaderRoot, 'App/_kept.php', "<?php define('{$marker}', true);\n");
+    Autoloader::generate();
+    unlink($this->autoloaderRoot . '/App/_gone.php');
+
+    Autoloader::load();
+
+    expect(defined($marker))->toBeTrue();
+  });
+});
+
 describe('underscore file discovery', function (): void {
   it('collects only underscore-prefixed php files recursively', function (): void {
     $this->autoloaderRoot = makeAutoloaderRoot();
@@ -445,7 +462,7 @@ describe('concurrent requests in development', function (): void {
 
     while (proc_get_status($writer)['running']) {
       $contents = is_file($includes) ? file_get_contents($includes) : false;
-      $partial += $contents !== false && !str_ends_with($contents, "_last.php';" . PHP_EOL) ? 1 : 0;
+      $partial += $contents !== false && !str_ends_with($contents, "_last.php'; }" . PHP_EOL) ? 1 : 0;
     }
 
     proc_close($writer);

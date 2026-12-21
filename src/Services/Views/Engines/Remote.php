@@ -33,7 +33,7 @@ use WpOrg\Requests\Response;
  * @phpstan-type RenderArgs array{body: string, timeout: float, headers: array<mixed>, sslverify: bool}
  */
 class Remote implements RenderingEngine {
-  /** How long a block render stays in the persistent cache by default, in seconds */
+  /** How long a block render stays in the persistent cache by default on a site with a persistent object cache, in seconds */
   public const BLOCK_CACHE_TTL = 3600;
 
   /** How the data of a render request is encoded */
@@ -104,7 +104,7 @@ class Remote implements RenderingEngine {
   public function renderBlock(string $template, array $data = []): string {
     [$url, $args] = $this->request($template, $data);
     [$key, $ttl] = $this->cacheEntry($template, $data, $url, $args);
-    $cached = $ttl > 0 ? Cache::get($key) : null;
+    $cached = $ttl > 0 ? Cache::getPersistentOnly($key) : null;
 
     if (is_string($cached)) {
       return $cached;
@@ -140,7 +140,7 @@ class Remote implements RenderingEngine {
     }
 
     [$key, $ttl] = $this->cacheEntry($template, $data, $url, $args);
-    $cached = $ttl > 0 ? Cache::get($key) : null;
+    $cached = $ttl > 0 ? Cache::getPersistentOnly($key) : null;
 
     if (is_string($cached)) {
       return $then($cached);
@@ -256,7 +256,8 @@ class Remote implements RenderingEngine {
 
   /**
    * The cache key and lifetime of a block render: the view, all the data sent, the server and the headers. A
-   * lifetime under 1 second means no cache.
+   * lifetime under 1 second means no cache. On by default only with a persistent object cache: without one, each
+   * entry is a row of wp_options, and a context that changes on every request would write rows nobody reads.
    *
    * @param string               $template The name of the template to render
    * @param array<string, mixed> $data     The data to pass to the template
@@ -266,7 +267,8 @@ class Remote implements RenderingEngine {
    * @return array{0: string, 1: int}
    */
   private function cacheEntry(string $template, array $data, string $url, array $args): array {
-    $ttl = Fern::isDev() ? 0 : Types::getSafeInt(Filters::apply('fern:core:views:engines:remote_cache_ttl', self::BLOCK_CACHE_TTL, $template, $data));
+    $default = wp_using_ext_object_cache() ? self::BLOCK_CACHE_TTL : 0;
+    $ttl = Fern::isDev() ? 0 : Types::getSafeInt(Filters::apply('fern:core:views:engines:remote_cache_ttl', $default, $template, $data));
 
     return ['fern:remote:' . hash('sha256', $url . "\n" . serialize($args['headers']) . "\n" . $args['body']), $ttl];
   }
@@ -277,7 +279,8 @@ class Remote implements RenderingEngine {
   private function remember(string $key, int $ttl, string $html): void {
     // An empty answer is often a hiccup of the server: the next render asks again.
     if ($ttl > 0 && trim($html) !== '') {
-      Cache::set($key, $html, true, $ttl);
+      // Not in memory: a long process (WP-CLI) renders many contents, and their HTML would pile up there.
+      Cache::setPersistentOnly($key, $html, $ttl);
     }
   }
 

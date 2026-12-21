@@ -20,11 +20,13 @@ final class FakeWpCacheStorage {
    * Stubs the transient and object cache functions with this storage.
    *
    * @param bool $objectCache Whether the site has a persistent object cache (wp_using_ext_object_cache())
+   * @param bool $flushGroup  Whether that object cache can flush one group (wp_cache_supports('flush_group'))
    */
-  public static function install(bool $objectCache): self {
+  public static function install(bool $objectCache, bool $flushGroup = true): self {
     $storage = new self();
 
     Functions\when('wp_using_ext_object_cache')->justReturn($objectCache);
+    Functions\when('wp_cache_supports')->alias(static fn (string $feature): bool => $feature === 'flush_group' && $flushGroup);
 
     Functions\when('get_transient')->alias(
         static fn (string $name): mixed => $storage->transients[$name]['value'] ?? false,

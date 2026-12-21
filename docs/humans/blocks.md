@@ -335,12 +335,12 @@ To load block files your own way, turn the queue off with `Filters::on('fern:gut
 
 With the Remote engine, `Views::render($view, $data, true)` (blocks and shortcodes) is a block render. [Views](./views.md#block-cache) describes both features in full.
 
-- **Block cache.** In production, Fern keeps the HTML of a block in the persistent cache for one hour. The key covers the view, all the data sent (the context included), the service URL and the request headers. Development renders every block.
+- **Block cache.** In production, on a site with a persistent object cache, Fern keeps the HTML of a block in the persistent cache for one hour (off by default without one). The key covers the view, all the data sent (the context included), the service URL and the request headers. Development renders every block.
 - **Parallel renders.** Off by default. Inside a content (`the_content`, priorities 8 to 9), each block that Fern renders itself (no `fern:gutenberg:render_block_override`) and that is not in the cache prints a placeholder `<!--fern:remote:…-->`. Right after `do_blocks()`, Fern sends these renders together and puts each HTML in place, after `fern:core:views:result` and `fern:gutenberg:render_block_html`. A block that fails leaves its place empty and logs an error.
 
 | Filter | Receives | Return |
 |--------|----------|--------|
-| `fern:core:views:engines:remote_cache_ttl` | `int $ttl` (3600), `string $view`, `array $data` | Lifetime in seconds. Under 1 turns the cache off for that render. Not applied in development |
+| `fern:core:views:engines:remote_cache_ttl` | `int $ttl` (3600 with a persistent object cache, else 0), `string $view`, `array $data` | Lifetime in seconds. Under 1 turns the cache off for that render. Not applied in development |
 | `fern:core:views:engines:remote_parallel` | `bool` (`false`) | `true` renders the blocks of a content in parallel |
 | `fern:core:views:engines:remote_timeout` | `float` (2.5) | Seconds per request. In parallel mode, one deadline for all the rounds of a content |
 | `fern:core:views:engines:remote_headers` | `array` (`['Content-Type' => 'application/json']`) | Request headers, part of the cache key |
@@ -469,7 +469,7 @@ Fern also hooks `fern:core:views:ctx` (priority 50) to add `_assets`, and the fo
 
 - Fern gives `register_block_type()` only the block folder and its render callback. It no longer copies the raw keys of `block.json` onto the block type, nor into the block array ACF passes to the render, so `$blockType->acf`, `$blockType->apiVersion` or a key of yours like `preRenderCallback` are gone. Read the key WordPress or ACF derives from `block.json` instead (`api_version`, `mode`, `post_types`…). WordPress now translates the title, description and keywords of a `block.json` that declares a `textdomain`.
 - Fern no longer keeps the manifest in the `_fern_blocks_manifest` transient, and the `fern:gutenberg:manifest_cache_key` filter is gone. Remove your filter, and any `delete_transient('_fern_blocks_manifest')` run after a build. Fern reads a new build at the next request and keeps the data in `blocks-manifest.php`.
-- With the Remote engine, Fern caches block HTML for an hour in production (`fern:core:views:engines:remote_cache_ttl`), and can render blocks in parallel (`fern:core:views:engines:remote_parallel`).
+- With the Remote engine, Fern caches block HTML for an hour in production on a site with a persistent object cache (`fern:core:views:engines:remote_cache_ttl`), and can render blocks in parallel (`fern:core:views:engines:remote_parallel`).
 - Fern does not render a block whose view name is not a simple name (a trailing `.php` is accepted), and logs a warning.
 
 ---

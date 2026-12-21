@@ -35,7 +35,7 @@ $stats = $getStats();
 ---
 ## flush
 sig: `static flush(): void`
-desc: Clear memory + every persistent entry: ext object cache -> `wp_cache_flush_group('fern-cache')` (whole `wp_cache_flush()` if group flush unsupported); else DELETE of `fern_cache_*` transients (1 query). Includes #[CacheReply] entries and Remote block renders
+desc: Clear memory + every persistent entry: ext object cache -> `wp_cache_flush_group('fern-cache')` (group flush unsupported: keys are prefixed by a generation stored under `fern:generation` in `fern-cache`, read once per request; flush() sets a new one, old entries expire unread; rest of the object cache untouched); else DELETE of `fern_cache_*` transients (1 query). Includes #[CacheReply] entries and Remote block renders
 ---
 
 ## JSON

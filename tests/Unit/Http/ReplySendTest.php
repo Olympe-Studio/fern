@@ -237,10 +237,21 @@ describe('send', function (): void {
       ->and($result['terminated'])->toBeFalse();
   });
 
-  it('keeps the connection open through the shutdown hooks when fern:core:reply:finish_request returns false', function (): void {
+  it('keeps the connection of a page open through the shutdown hooks by default', function (): void {
     bindRequest(false);
     $reply = new TerminatingReply(200, '<p>hi</p>', 'text/html');
-    Filters\expectApplied('fern:core:reply:finish_request')->once()->with(true, $reply)->andReturn(false);
+    Filters\expectApplied('fern:core:reply:finish_request')->once()->with(false, $reply);
+
+    $result = captureSend($reply);
+
+    expect($reply->finished)->toBeFalse()
+      ->and($result['terminated'])->toBeTrue();
+  });
+
+  it('keeps the connection of an action reply open through the shutdown hooks, even when the site opts in', function (): void {
+    bindRequest(true);
+    $reply = new TerminatingReply(200, ['ok' => true]);
+    Filters\expectApplied('fern:core:reply:finish_request')->zeroOrMoreTimes()->andReturn(true);
 
     $result = captureSend($reply);
 
@@ -279,9 +290,10 @@ describe('send', function (): void {
       ->and($reply->getBody())->toBe([]);
   });
 
-  it('hands the reply to the client after has_been_sent, before the shutdown hooks', function (bool $isAction, mixed $body): void {
-    bindRequest($isAction);
-    $reply = new TerminatingReply(200, $body);
+  it('hands a page to the client after has_been_sent, before the shutdown hooks, when the site opts in', function (): void {
+    bindRequest(false);
+    $reply = new TerminatingReply(200, '<p>hi</p>');
+    Filters\expectApplied('fern:core:reply:finish_request')->once()->with(false, $reply)->andReturn(true);
     $finishedWhenSent = null;
     Actions\expectDone('fern:core:reply:has_been_sent')->once()->whenHappen(static function () use ($reply, &$finishedWhenSent): void {
       $finishedWhenSent = $reply->finished;
@@ -292,10 +304,7 @@ describe('send', function (): void {
     expect($finishedWhenSent)->toBeFalse()
       ->and($reply->finished)->toBeTrue()
       ->and($result['terminated'])->toBeTrue();
-  })->with([
-    'page' => [false, '<p>hi</p>'],
-    'action' => [true, ['ok' => true]],
-  ]);
+  });
 });
 
 describe('applyTrailers', function (): void {
@@ -313,15 +322,11 @@ describe('applyTrailers', function (): void {
 });
 
 describe('redirect', function (): void {
-  it('calls wp_safe_redirect, hands the redirection to the client, then terminates', function (): void {
+  it('calls wp_safe_redirect then terminates, after the shutdown hooks even when the site opts in to finish early', function (): void {
     bindRequest(false);
     $reply = new TerminatingReply(302, '', 'text/html');
-    $finishedWhenRedirected = null;
-    Functions\expect('wp_safe_redirect')->once()->with('/target', 302)->andReturnUsing(static function () use ($reply, &$finishedWhenRedirected): bool {
-      $finishedWhenRedirected = $reply->finished;
-
-      return true;
-    });
+    Filters\expectApplied('fern:core:reply:finish_request')->zeroOrMoreTimes()->andReturn(true);
+    Functions\expect('wp_safe_redirect')->once()->with('/target', 302)->andReturn(true);
 
     $terminated = false;
 
@@ -331,8 +336,7 @@ describe('redirect', function (): void {
       $terminated = $e->getMessage() === 'terminated';
     }
 
-    expect($finishedWhenRedirected)->toBeFalse()
-      ->and($reply->finished)->toBeTrue()
+    expect($reply->finished)->toBeFalse()
       ->and($terminated)->toBeTrue();
   });
 

@@ -8,6 +8,7 @@ use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
 use Fern\Core\Services\Views\Engines\Remote;
+use Fern\Core\Utils\Cache;
 use Tests\Fixtures\FakeWpCacheStorage;
 use WpOrg\Requests\Exception as RequestsException;
 use WpOrg\Requests\Requests;
@@ -332,6 +333,39 @@ describe('block cache', function (): void {
     expect(array_column($this->storage->objects['fern-cache'], 'expiration'))->toBe([3600, 120]);
   });
 
+  it('keeps no block render on a site without a persistent object cache, unless the lifetime filter asks for it', function (): void {
+    $storage = FakeWpCacheStorage::install(false);
+    Functions\expect('wp_remote_post')->times(3)->andReturn(['body' => '<p>block</p>']);
+    $data = ['ctx' => []];
+
+    makeRemote()->renderBlock('blocks/Hero', $data);
+    makeRemote()->renderBlock('blocks/Hero', $data);
+
+    expect($storage->transients)->toBe([]);
+
+    Filters\expectApplied('fern:core:views:engines:remote_cache_ttl')->twice()->with(0, 'blocks/Hero', $data)->andReturn(600);
+    makeRemote()->renderBlock('blocks/Hero', $data);
+    makeRemote()->renderBlock('blocks/Hero', $data);
+
+    expect(array_column($storage->transients, 'expiration'))->toBe([600]);
+  });
+
+  it('does not keep the HTML of the blocks in the memory of the process', function (): void {
+    Functions\when('wp_remote_post')->alias(static fn (string $url): array => ['body' => '<p>' . basename($url) . '</p>']);
+    $memory = new ReflectionProperty(Cache::class, 'cache');
+    $engine = makeRemote();
+    $engine->renderBlock('blocks/Warmup', ['ctx' => []]);
+    $before = $memory->getValue(Cache::getInstance());
+
+    foreach (['Hero', 'Faq', 'Banner'] as $block) {
+      $engine->renderBlock("blocks/{$block}", ['ctx' => []]);
+      $engine->renderBlock("blocks/{$block}", ['ctx' => []]);
+    }
+
+    expect($memory->getValue(Cache::getInstance()))->toBe($before)
+      ->and($this->storage->objects['fern-cache'])->toHaveCount(4);
+  });
+
   it('renders every block when the lifetime filter returns 0', function (): void {
     Filters\expectApplied('fern:core:views:engines:remote_cache_ttl')->twice()->andReturn(0);
     Functions\expect('wp_remote_post')->twice()->andReturn(['body' => '<p>block</p>']);
@@ -413,6 +447,19 @@ describe('blocks rendered in parallel', function (): void {
         ['url' => 'https://render.example.com:3000/blocks/Faq', 'headers' => ['Content-Type' => 'application/json'], 'data' => '{"ctx":{"a":1}}', 'type' => 'POST'],
       ])
       ->and(Requests::$rounds[0]['options']['verify'])->toBeTrue();
+  });
+
+  it('does not keep the HTML of the blocks it renders in parallel in the memory of the process', function (): void {
+    Filters\expectApplied('fern:core:views:engines:remote_parallel')->andReturn(true);
+    $memory = new ReflectionProperty(Cache::class, 'cache');
+    $before = $memory->getValue(Cache::getInstance());
+    $engine = makeRemote();
+
+    $engine->resolve($engine->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then) . $engine->renderBlockLater('blocks/Faq', ['ctx' => []], $this->then), true);
+    $engine->resolve($engine->renderBlockLater('blocks/Hero', ['ctx' => []], $this->then), true);
+
+    expect($memory->getValue(Cache::getInstance()))->toBe($before)
+      ->and(Requests::$rounds)->toHaveCount(1);
   });
 
   it('gives a cached block right away, and keeps the blocks it renders in parallel', function (): void {

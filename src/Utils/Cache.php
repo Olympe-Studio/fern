@@ -30,11 +30,17 @@ class Cache extends Singleton {
   /** @var string The prefix of the transient name of a persistent entry, followed by the MD5 of its key */
   const TRANSIENT_PREFIX = 'fern_cache_';
 
+  /** @var string The key, in the group of the persistent entries, of their generation on an object cache that cannot flush one group */
+  const GENERATION_KEY = 'fern:generation';
+
   /** @var int Default expiration time in seconds (4 hours) */
   const DEFAULT_EXPIRATION = 14400; // 4 * 60 * 60
 
   /** @var array<string, mixed> In-memory cache storage */
   protected array $cache;
+
+  /** @var string|null What starts the key of a persistent entry in the object cache, once read in this request */
+  private ?string $prefix = null;
 
   /**
    * Constructor for the Cache class.
@@ -80,6 +86,33 @@ class Cache extends Singleton {
   }
 
   /**
+   * Reads an entry of the persistent storage only, without keeping it in memory for the rest of the process: for a
+   * large value a long process (WP-CLI, a worker) would otherwise pile up, like the HTML of a block.
+   *
+   * @internal
+   *
+   * @param string $key The key to retrieve.
+   *
+   * @return mixed The stored value, or null if not found or expired.
+   */
+  public static function getPersistentOnly(string $key): mixed {
+    return self::getInstance()->readStored($key)['value'] ?? null;
+  }
+
+  /**
+   * Writes an entry to the persistent storage only, without keeping it in memory. See getPersistentOnly().
+   *
+   * @internal
+   *
+   * @param string $key        The key to set.
+   * @param mixed  $value      The value to store.
+   * @param int    $expiration Expiration time in seconds; under 1, nothing is stored.
+   */
+  public static function setPersistentOnly(string $key, mixed $value, int $expiration): void {
+    self::getInstance()->writeStored($key, $value, $expiration);
+  }
+
+  /**
    * Static method to delete a value from the in-memory and persistent caches.
    *
    * @param string $key The key to delete.
@@ -110,15 +143,8 @@ class Cache extends Singleton {
   public function _set(string $key, mixed $value, bool $persist = false, int $expiration = self::DEFAULT_EXPIRATION): void {
     $this->cache[$key] = $value;
 
-    // A transient without expiration would be autoloaded on every request.
-    if (!$persist || $expiration < 1) {
-      return;
-    }
-
-    if (wp_using_ext_object_cache()) {
-      wp_cache_set($key, ['value' => $value], self::GROUP, $expiration);
-    } else {
-      set_transient(self::transientName($key), ['value' => $value], $expiration);
+    if ($persist) {
+      $this->writeStored($key, $value, $expiration);
     }
   }
 
@@ -131,7 +157,7 @@ class Cache extends Singleton {
     unset($this->cache[$key]);
 
     if (wp_using_ext_object_cache()) {
-      wp_cache_delete($key, self::GROUP);
+      wp_cache_delete($this->objectKey($key), self::GROUP);
     } else {
       delete_transient(self::transientName($key));
     }
@@ -166,8 +192,9 @@ class Cache extends Singleton {
   /**
    * Flushes the in-memory cache and every persistent entry.
    *
-   * With a persistent object cache, empties the cache group, or the whole object cache when the backend cannot flush
-   * one group. Without, deletes every Fern cache transient in one query.
+   * With a persistent object cache, empties the cache group, or starts a new generation of entries when the backend
+   * cannot flush one group: the entries of the previous one are never read again, and expire. Without, deletes every
+   * Fern cache transient in one query.
    */
   public function _flush(): void {
     $this->cache = [];
@@ -176,7 +203,9 @@ class Cache extends Singleton {
       if (wp_cache_supports('flush_group')) {
         wp_cache_flush_group(self::GROUP);
       } else {
-        wp_cache_flush();
+        $generation = uniqid('', true);
+        wp_cache_set(self::GENERATION_KEY, $generation, self::GROUP);
+        $this->prefix = $generation . ':';
       }
 
       return;
@@ -220,17 +249,69 @@ class Cache extends Singleton {
       return null;
     }
 
-    $entry = wp_using_ext_object_cache()
-      ? wp_cache_get($key, self::GROUP)
-      : get_transient(self::transientName($key));
+    $entry = $this->readStored($key);
 
-    if (!is_array($entry) || !array_key_exists('value', $entry)) {
-      return null;
+    if ($entry !== null) {
+      $this->cache[$key] = $entry['value'];
     }
 
-    $this->cache[$key] = $entry['value'];
+    return $entry;
+  }
 
-    return ['value' => $entry['value']];
+  /**
+   * Reads an entry of the persistent storage.
+   *
+   * @param string $key The key to find.
+   *
+   * @return array{value: mixed}|null The entry, or null on a miss (a stored null is an entry)
+   */
+  private function readStored(string $key): ?array {
+    $entry = wp_using_ext_object_cache()
+      ? wp_cache_get($this->objectKey($key), self::GROUP)
+      : get_transient(self::transientName($key));
+
+    return is_array($entry) && array_key_exists('value', $entry) ? ['value' => $entry['value']] : null;
+  }
+
+  /**
+   * Writes an entry to the persistent storage.
+   *
+   * @param string $key        The key to set.
+   * @param mixed  $value      The value to store.
+   * @param int    $expiration Expiration time in seconds; under 1, nothing is stored.
+   */
+  private function writeStored(string $key, mixed $value, int $expiration): void {
+    // A transient without expiration would be autoloaded on every request.
+    if ($expiration < 1) {
+      return;
+    }
+
+    if (wp_using_ext_object_cache()) {
+      wp_cache_set($this->objectKey($key), ['value' => $value], self::GROUP, $expiration);
+    } else {
+      set_transient(self::transientName($key), ['value' => $value], $expiration);
+    }
+  }
+
+  /**
+   * The key of an entry in the object cache. On a backend that cannot flush one group, it starts with the generation
+   * of the entries, read once per request, which flush() replaces.
+   *
+   * @param string $key The key of the entry.
+   */
+  private function objectKey(string $key): string {
+    if ($this->prefix === null) {
+      $generation = wp_cache_supports('flush_group') ? '' : wp_cache_get(self::GENERATION_KEY, self::GROUP);
+
+      if ($generation === false || $generation === null) {
+        $generation = uniqid('', true);
+        wp_cache_set(self::GENERATION_KEY, $generation, self::GROUP);
+      }
+
+      $this->prefix = $generation === '' ? '' : Types::getSafeString($generation) . ':';
+    }
+
+    return $this->prefix . $key;
   }
 
   /**

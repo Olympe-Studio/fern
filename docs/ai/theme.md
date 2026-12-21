@@ -61,7 +61,7 @@ ret: `view` attr if set, else ucfirst(part after `/` of `name`), '' if none
 
 # Remote block render
 - `Views::render($v,$d,true)` (blocks + shortcodes) cached 1 h in prod (key: view + all data incl ctx + URL + headers); dev never caches
-- `fern:core:views:engines:remote_cache_ttl` (int 3600, str $view, arr $data) -> int, <1 = no cache
+- `fern:core:views:engines:remote_cache_ttl` (int 3600 with ext object cache else 0, str $view, arr $data) -> int, <1 = no cache
 - `fern:core:views:engines:remote_parallel` (bool false) -> true: inside `the_content` (prio 8..9) uncached Fern-rendered blocks print `<!--fern:remote:…-->`, rendered together after do_blocks, then result + render_block_html filters; failed block -> '' + Logger::error
 - `fern:core:views:engines:remote_timeout` (float 2.5) per request; parallel: one deadline per content
 - `fern:core:views:engines:remote_headers` (arr ['Content-Type'=>'application/json']) -> part of cache key (send a build id)

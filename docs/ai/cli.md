@@ -59,7 +59,7 @@ notes: dev logs the first three via Logger::warning on each rescan (after a cont
 ## fern:cache:warm
 sig: `wp fern:cache:warm`
 desc: Scans App, writes the routes cache (`routes.php`) and `includes.php` (App/_*.php files) in the cache folder: `core.cache_dir` config, default `WP_CONTENT_DIR/cache/fern/<first 12 hex of md5(root)>/`
-notes: run at deploy, once the new code is in place and before PHP-FPM restarts (opcache with validate_timestamps=0 keeps old files until then); error when the folder is not writable (requests then keep the data in the persistent cache for a day and log a warning once a day)
+notes: prod: includes.php only rebuilt when missing (new App/_*.php not loaded until warm; deleted ones skipped by is_file); run at deploy, once the new code is in place and before PHP-FPM restarts (opcache with validate_timestamps=0 keeps old files until then); error when the folder is not writable (requests then keep the data in the persistent cache for a day and log a warning once a day)
 
 ## fern:cache:clear
 sig: `wp fern:cache:clear`

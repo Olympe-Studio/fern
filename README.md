@@ -365,7 +365,7 @@ A logged-in user's nonce is tied to their session cookie: send the cookies (`cre
 ## Logs and generated files
 
 - Fern logs to `<root>/logs/debug.log`, or to the folder of `WP_DEBUG_LOG` when it is a path. In production only warnings and errors are written (`core.logger.level` changes it). Keep that folder out of reach of the web server.
-- The routes cache, `includes.php` and `blocks-manifest.php` live in `wp-content/cache/fern/<hash of the root>/` (or `core.cache_dir`). Fern writes them when they are missing or out of date; at deploy, run `wp fern:cache:warm` before PHP-FPM restarts. Keep them out of git.
+- The routes cache, `includes.php` and `blocks-manifest.php` live in `wp-content/cache/fern/<hash of the root>/` (or `core.cache_dir`). Fern writes them when they are missing or out of date, except `includes.php` in production, which is only written when missing: a new `App/_*.php` file is not loaded until `wp fern:cache:warm` rewrites it (a deleted one is skipped). At deploy, run `wp fern:cache:warm` before PHP-FPM restarts. Keep them out of git.
 
 ## Documentation
 

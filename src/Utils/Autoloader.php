@@ -226,8 +226,10 @@ defined('ABSPATH') || exit;
 
 PHP;
     $content .= PHP_EOL;
+    // In production this file is only rebuilt when missing: a deploy may have deleted a file it lists.
     foreach ($files as $file) {
-      $content .= "require_once '" . addcslashes($file, "'\\") . "';" . PHP_EOL;
+      $quoted = "'" . addcslashes($file, "'\\") . "'";
+      $content .= "if (is_file({$quoted})) { require_once {$quoted}; }" . PHP_EOL;
     }
     $path = self::getIncludesPath();
 

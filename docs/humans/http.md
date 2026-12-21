@@ -546,7 +546,7 @@ What `send()` does, in order:
 5. On an action request, drops what earlier code printed into the output buffers (notices, stray `echo`), so the response holds only the body.
 6. Writes the body, in 4 KB chunks with the trailers after it when the reply has `Transfer-Encoding: chunked` (see [Trailers](#trailers)).
 7. Triggers the event `fern:core:reply:has_been_sent`.
-8. Hands the reply to the client and closes the connection (`fastcgi_finish_request()` under PHP-FPM, `litespeed_finish_request()` under LiteSpeed, with `ignore_user_abort(true)`). The visitor gets the page without waiting for the `shutdown` hooks (WooCommerce session save, object cache writes, logs), which still run after. What a `shutdown` hook prints is dropped, and a header or cookie it sets never leaves. The filter [`fern:core:reply:finish_request`](./wordpress.md#ferncorereplyfinish_request) can keep the connection open.
+8. For a page, when the filter [`fern:core:reply:finish_request`](./wordpress.md#ferncorereplyfinish_request) returns `true` (it is off by default), hands the page to the client and closes the connection (`fastcgi_finish_request()` under PHP-FPM, `litespeed_finish_request()` under LiteSpeed, with `ignore_user_abort(true)`): the visitor gets the page without waiting for the `shutdown` hooks, which still run after, but what they print is dropped and a header or cookie they set never leaves. An action reply always waits for the `shutdown` hooks.
 9. Exits.
 
 The arguments of each hook are in [Hooks](#hooks).
@@ -728,7 +728,7 @@ $reply->resetTrailers();
 
 #### `redirect(string $to)`
 
-Redirects to a URL and exits. The status is the reply's status when it is a 3xx, else `302`: to send a 301, create the reply with that status. `redirect()` sends the reply's headers, then calls `wp_safe_redirect()`, which sends a URL on a host WordPress does not allow (filter `allowed_redirect_hosts`) to `admin_url()` instead. Like `send()`, it closes the connection before the `shutdown` hooks run (filter `fern:core:reply:finish_request`). It skips the `fern:core:reply:headers` filter and the `fern:core:reply:has_been_sent` event. On a hijacked reply it returns without doing anything.
+Redirects to a URL and exits. The status is the reply's status when it is a 3xx, else `302`: to send a 301, create the reply with that status. `redirect()` sends the reply's headers, then calls `wp_safe_redirect()`, which sends a URL on a host WordPress does not allow (filter `allowed_redirect_hosts`) to `admin_url()` instead. The `shutdown` hooks run before the client gets the redirection, so the cookies they set leave with it (`fern:core:reply:finish_request` does not apply). It skips the `fern:core:reply:headers` filter and the `fern:core:reply:has_been_sent` event. On a hijacked reply it returns without doing anything.
 
 ```php
 public function handle(Request $request): Reply {
@@ -1191,7 +1191,7 @@ The filters and the event these classes apply. `Filters::on()` and `Events::on()
 | `fern:core:reply:headers` | filter | `Reply $reply` | `Reply`: the next callback receives what yours returns, so return `$reply`. Fern ignores the final value: change the reply in place | `Reply::send()`, before the headers go out. Not `redirect()` |
 | `fern:core:reply:will_be_send` | filter | `mixed $body`, `Reply $reply` | The body: an array for a JSON reply (encoded after), else a value cast to a string | `Reply::send()` |
 | `fern:core:reply:has_been_sent` | event | `Reply $reply` | none | `Reply::send()`, after the body is written, before the connection closes |
-| `fern:core:reply:finish_request` | filter | `bool $finish` (default `true`), `Reply $reply` | `bool`: `false` keeps the connection open until the `shutdown` hooks end | `Reply::send()` and `Reply::redirect()` |
+| `fern:core:reply:finish_request` | filter | `bool $finish` (default `false`), `Reply $reply` | `bool`: `true` closes the connection of a page before the `shutdown` hooks | `Reply::send()` of a page (not an action, not `redirect()`) |
 | `fern:core:file:disallowed_upload_extensions` | filter | `array $extensions` | `array` | `File::getNotAllowedFileExtensions()`, so `isFileExtensionAllowed()` and `upload()` |
 | `fern:core:file:allowed_mime_types` | filter | `array $types` | `array` | `File::upload()` |
 

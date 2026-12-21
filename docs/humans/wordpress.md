@@ -452,12 +452,12 @@ Filters::on('fern:core:action:light_main_query', function(bool $light, \WP_Query
 
 #### `fern:core:reply:finish_request`
 
-After `fern:core:reply:has_been_sent`, `Reply::send()` and `Reply::redirect()` close the connection (`fastcgi_finish_request()` or `litespeed_finish_request()`), then exit: the `shutdown` hooks run after the client got its reply, and what they print is dropped. Return `false` to keep the connection open until they end, for a hook that prints into the page on `shutdown`, such as the Query Monitor panel. A hijacked reply never closes the connection.
+Off by default (`false`). Return `true` and, after `fern:core:reply:has_been_sent`, `Reply::send()` closes the connection of a page (`fastcgi_finish_request()` or `litespeed_finish_request()`), then exits: the `shutdown` hooks run after the visitor got the page. What they print is dropped (the Query Monitor panel), a cookie or a header they set never leaves, and a session they save may not be written yet when the next request reads it. WooCommerce does both on `shutdown`: it sets its cart cookies (`woocommerce_items_in_cart`, `woocommerce_cart_hash`) and saves its session there. Turn it on only on a site whose `shutdown` hooks do none of that for pages. An action reply, a redirection and a hijacked reply never close the connection early, whatever the filter returns.
 
 ```php
-// Show the Query Monitor panel on Fern pages to the users who can see it
+// Hand pages to the visitor before the shutdown hooks, except to the users who see the Query Monitor panel
 Filters::on('fern:core:reply:finish_request', function(bool $finish): bool {
-    return $finish && !current_user_can('view_query_monitor');
+    return !current_user_can('view_query_monitor');
 });
 ```
 
@@ -709,8 +709,8 @@ Understanding when hooks fire on a front-end page:
 18. fern:core:reply:will_be_send filter
 19. Response sent
 20. fern:core:reply:has_been_sent event
-21. fern:core:reply:finish_request filter, connection closed, exit
-22. shutdown hooks (after the client got the response)
+21. fern:core:reply:finish_request filter (pages, off by default: true closes the connection), exit
+22. shutdown hooks (after the client got the response only when the filter closed it)
 ```
 
 An action of an admin controller is resolved on `admin_init` (priority 99) instead of `template_include`.
