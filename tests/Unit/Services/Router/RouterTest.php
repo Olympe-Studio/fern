@@ -645,6 +645,18 @@ describe('routes turned off', function (): void {
       ->and($GLOBALS['wp']->query_vars)->toBe(['error' => '404']);
   });
 
+  it('answers a search with a 404 without querying its posts when a GET carries the action header', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true, 'action' => true, 'method' => 'GET']));
+    $query = new RouterFakePostsQuery();
+
+    $posts = $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($posts)->toBe([])
+      ->and($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue();
+  });
+
   it('queries the posts of a search that core.routes.enable lists, and leaves it a search', function (): void {
     $this->routerRoot = makeRouterRoot();
     Config::getInstance()->setConfig([
@@ -1064,6 +1076,18 @@ describe('should404 branches', function (): void {
     expect(fn (): mixed => $router->resolve())
       ->toThrow(RouterException::class, 'Controller handle method must return a Reply object');
   });
+
+  it('answers 404 to a route turned off when a GET carries the action header, as actions are POST', function (array $flags): void {
+    $this->routerRoot = makeRouterRoot();
+    FernTest::setCurrentRequest(new RouterFakeRequest([...$flags, 'action' => true, 'method' => 'GET']));
+
+    $should404 = (new ReflectionMethod(Router::class, 'should404'))->invoke(makeRouter());
+
+    expect($should404)->toBeTrue();
+  })->with([
+    'search' => [['search' => true]],
+    'feed' => [['feed' => true]],
+  ]);
 
   it('does not 404 for an action request even with 404 flags set', function (): void {
     $this->routerRoot = makeRouterRoot();

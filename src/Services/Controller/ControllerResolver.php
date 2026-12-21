@@ -432,7 +432,7 @@ class ControllerResolver extends Singleton {
         // @codeCoverageIgnoreEnd
       }
 
-      // The controller's own methods, and those of its parents (like ViewController) and traits (like WooCartActions)
+      // The controller's own methods, and those of its parents (a base controller of the theme) and traits (like WooCartActions)
       $actions[] = $methodName;
     }
 

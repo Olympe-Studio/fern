@@ -1,7 +1,7 @@
 # testing
 
 ns: `Fern\Core\Testing` (in the package autoload, prod too; nothing in Fern loads it; no test framework required: Pest, PHPUnit…)
-needs: `apply_filters()` always (WP or Brain Monkey); `wp_verify_nonce()` for #[Nonce]; `current_user_can()` for #[RequireCapabilities]; `get_current_user_id()` for #[CacheReply] w/o varyBy; + what the controller calls (request predicates isPage()/is404()/getPostType() ask WP too)
+needs: `apply_filters()` always (WP or Brain Monkey); `wp_verify_nonce()` for #[Nonce]; `current_user_can()` for #[RequireCapabilities]; `get_current_user_id()` for #[CacheReply] w/o varyBy; `wp_using_ext_object_cache()` + `get_transient()` + `set_transient()` for any #[CacheReply] (true -> `wp_cache_get/set/supports()`), else 500; + what the controller calls (request predicates isPage()/is404()/getPostType() ask WP too)
 setup (no WP): bootstrap `require vendor/autoload.php` + `Fern\Core\Config::getInstance()->setConfig(['root'=>dirname(__DIR__),'core'=>['logger'=>['level'=>'error']]])` (reset() keeps it; level quiets refusal warnings); Pest: `pest()->beforeEach(fn()=>Brain\Monkey\setUp())->afterEach(fn()=>Brain\Monkey\tearDown())->in(__DIR__)`
 setup (WP loaded): set `$_SERVER['HTTP_HOST'|'REQUEST_URI'|'REQUEST_METHOD']`, require `wp-load.php`; real nonces/caps/db (use a db copy: actions write)
 
@@ -41,7 +41,8 @@ desc: Replace the views engine until reset(); each render returns $html
 ---
 ## reset
 sig: `static reset(): void`
-desc: Before each test: forget every singleton but Config (request, context, router…), routes registry, views engine, isDev (read again from WP_ENV)
+desc: Before each test: forget every singleton but Config (request, context, router…, in-memory Cache), routes registry, views engine, isDev (read again from WP_ENV)
+notes: persistent cache untouched: with WP loaded a #[CacheReply] reply replays in the next test (outside dev): also call `Cache::flush()`
 ---
 ## setCurrentRequest
 sig: `static setCurrentRequest(Request $request): void`

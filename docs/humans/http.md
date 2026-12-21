@@ -310,7 +310,7 @@ These methods ask WordPress, so they answer once WordPress has run its main quer
 
 #### `getId(): int`
 
-Gets the ID of the queried post, page or term, `-1` when there is none. Same as `getCurrentId()`.
+Same as `getCurrentId()`: the ID of the post or page shown, of the term on a term archive, and on the blog page or another list of posts (post type, author or date archive, search) the ID of the first post listed. `-1` when there is none.
 
 ```php
 $postId = $request->getId();

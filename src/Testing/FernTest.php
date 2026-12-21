@@ -42,6 +42,8 @@ final class FernTest {
   /**
    * Resets Fern between two tests: forgets every singleton but the config (the request, the context, the router…),
    * the routes read, the rendering engine of the views and the development mode (read again from `WP_ENV`).
+   * The persistent cache is left as it is: with WordPress loaded, call `Cache::flush()` too, or a `#[CacheReply]`
+   * reply stored by a test is replayed in the next one.
    */
   public static function reset(): void {
     $config = self::instances()[Config::class] ?? null;

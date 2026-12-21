@@ -11,7 +11,7 @@ ret: Request:current req instance (= getInstance())
 ---
 ## getId
 sig: `getId(): int`
-ret: int:= getCurrentId()
+ret: int:= getCurrentId() (blog page/archives: first listed post, not the queried object)
 ---
 ## getCurrentId
 sig: `getCurrentId(): int`

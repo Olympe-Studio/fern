@@ -324,7 +324,8 @@ class Request extends Singleton {
   }
 
   /**
-   * Gets the ID of the queried post, page or term, -1 for none: the same as getCurrentId().
+   * The same as getCurrentId(): the ID of the post or page shown, of the term on a term archive, and of the first post
+   * listed on the blog page or another list of posts. -1 for none.
    */
   public function getId(): int {
     return $this->getCurrentId();

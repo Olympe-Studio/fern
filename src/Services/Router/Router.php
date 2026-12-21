@@ -138,7 +138,8 @@ class Router extends Singleton {
     }
 
     // Front pages only: the main query of an admin list is not a route, and an action keeps the query of its page.
-    if (!$req->isAdmin() && !$req->isAction()) {
+    // An action is a POST: a GET that carries the action header is a page.
+    if (!$req->isAdmin() && !($req->isPost() && $req->isAction())) {
       Filters::on('posts_pre_query', static function (mixed $posts, WP_Query $query): mixed {
         return $query->is_main_query() ? Router::getInstance()->skipTurnedOffRoute($posts, $query) : $posts;
       }, 10, 2);
@@ -800,7 +801,8 @@ class Router extends Singleton {
    * Checks if the request should return a 404 error.
    */
   private function should404(): bool {
-    if ($this->request->isAction()) {
+    // An action is a POST: a GET that carries the action header is a page.
+    if ($this->request->isPost() && $this->request->isAction()) {
       return false;
     }
 

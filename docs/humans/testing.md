@@ -150,6 +150,15 @@ The helpers call these WordPress functions, which Brain Monkey or your test must
 | `wp_verify_nonce()` | The action has a `#[Nonce]` |
 | `current_user_can()` | The action has a `#[RequireCapabilities]` |
 | `get_current_user_id()` | The action has a `#[CacheReply]` without `varyBy` |
+| `wp_using_ext_object_cache()`, `get_transient()`, `set_transient()` | The action has a `#[CacheReply]`: Fern reads and stores its reply in the persistent cache. When `wp_using_ext_object_cache()` returns `true`, it calls `wp_cache_get()`, `wp_cache_set()` and `wp_cache_supports()` instead. Without them the router answers 500 |
+
+For a `#[CacheReply]` action, with nothing in the cache (the action runs each time):
+
+```php
+Functions\when('wp_using_ext_object_cache')->justReturn(false);
+Functions\when('get_transient')->justReturn(false);
+Functions\when('set_transient')->justReturn(true);
+```
 
 Add whatever your controller calls itself (`is_email()` above, WooCommerce…). The request's predicates that ask WordPress (`isPage()`, `is404()`, `getPostType()`…) call it too.
 
@@ -207,7 +216,9 @@ expect($views->renders[0]['template'])->toBe('Product');
 
 ## Between two tests
 
-`FernTest::reset()` forgets what a request leaves behind: every singleton but the config (the request, the context, the router…), the routes read, the fake views, the development mode (read again from `WP_ENV`). Call it before each test.
+`FernTest::reset()` forgets what a request leaves behind: every singleton but the config (the request, the context, the router…), the in-memory `Cache`, the routes read, the fake views, the development mode (read again from `WP_ENV`). Call it before each test.
+
+It does not touch the persistent cache. With WordPress loaded, a reply a `#[CacheReply]` action stored in one test is replayed in the next one (outside development): call `Cache::flush()` (`Fern\Core\Utils\Cache`) before each test too. With Brain Monkey, the stubs above decide what the cache holds.
 
 ## TestRequest
 
