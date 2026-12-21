@@ -1009,6 +1009,8 @@ public function uploadAvatar(Request $request): Reply {
 ### Form Submission with Validation
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Nonce;
+
 #[Nonce('contact_form')]
 public function submitContact(Request $request): Reply {
     $action = $request->getAction();

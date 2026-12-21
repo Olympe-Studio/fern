@@ -298,6 +298,10 @@ class ControllerResolver extends Singleton {
     // Extract all public actions (methods without "_" prefix)
     $actions = $this->extractControllerActions($reflection);
 
+    if (Fern::isDev()) {
+      AttributesManager::assertActionAttributes($reflection, $actions);
+    }
+
     // Get file information
     $fileName = $reflection->getFileName();
     $filePath = $fileName === false ? '' : $fileName;

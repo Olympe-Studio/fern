@@ -54,6 +54,7 @@ desc: Public non-static methods are callable via callAction()
 notes: Private/protected/static not exposed
 
 # Attributes
+notes: import each attribute (`use Fern\Core\Services\Actions\Attributes\Nonce;`…). Attribute class not found → action refused on every request; dev controller scan throws, naming the class and the `use` to add. Existing attributes without handler (`#[\Override]`, app markers) accepted. Nonce and RequireCapabilities handlers cannot be removed by the `fern:core:controller:attribute_handlers` filter
 
 ## Nonce
 sig: `#[Nonce(str $actionName)]`
@@ -64,7 +65,7 @@ notes: Returns 403 if invalid
 ## RequireCapabilities
 sig: `#[RequireCapabilities(arr $caps)]`
 desc: Check user capabilities
-params: caps:arr:req:capability names
+params: caps:arr:req:capability names, at least one (empty list → action refused; dev scan throws)
 ex: `#[RequireCapabilities(['manage_options'])]`
 notes: Returns 403 if missing caps
 

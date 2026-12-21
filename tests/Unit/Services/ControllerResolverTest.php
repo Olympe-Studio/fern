@@ -1172,3 +1172,55 @@ describe('reflection and type caches', function (): void {
       ->toBe(\Tests\Fixtures\Controllers\GoodViewController::class);
   });
 });
+
+describe('action attributes on the development scan', function (): void {
+  /**
+   * Writes a controller with one action carrying the given attribute line.
+   */
+  function writeAttributedController(string $root, string $prefix, string $attribute): string {
+    $action = "  {$attribute}\n  public function guarded(): int { return 1; }\n";
+
+    return writeControllerFile($root, $prefix . substr(md5(uniqid('', true)), 0, 8), 'attributed', [], $action);
+  }
+
+  it('throws in development when an action attribute names a class that does not exist, and suggests the import', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    // No `use` for Nonce in the generated controller: the name resolves to App\Controllers\Nonce.
+    writeAttributedController($this->resolverRoot, 'Unimported', "#[Nonce('save')]");
+
+    expect(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'App\\Controllers\\Nonce')
+      ->and(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'use Fern\\Core\\Services\\Actions\\Attributes\\Nonce;');
+  });
+
+  it('throws in development when #[RequireCapabilities] lists no capability', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    writeAttributedController($this->resolverRoot, 'NoCapability', '#[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities([])]');
+
+    expect(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'no capability');
+  });
+
+  it('accepts in development an existing attribute that has no handler', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    $class = writeAttributedController($this->resolverRoot, 'Deprecated', '#[\\Deprecated]');
+
+    expect(makeResolver()->hasAction($class, 'guarded'))->toBeTrue();
+  });
+
+  it('does not throw in production, where the request refuses the action instead', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    $class = writeAttributedController($this->resolverRoot, 'UnimportedProd', "#[Nonce('save')]");
+
+    expect(makeResolver()->hasAction($class, 'guarded'))->toBeTrue();
+  });
+});

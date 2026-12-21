@@ -11,6 +11,7 @@ Convention : chaque breaking change a son entrée sous « Breaking changes », a
 ### Sécurité
 
 - Un nom de vue ne peut plus désigner qu'une vue du dossier des vues. Le moteur Remote n'accepte que lettres, chiffres, `-`, `_` et `/` ; le moteur Vanilla refuse un nom absolu, un nom contenant `..` et un fichier situé hors de son dossier ; un bloc Gutenberg dont le nom de vue sort de ce format n'est pas rendu et un avertissement est journalisé. Un nom refusé lève une `InvalidArgumentException` : renommez la vue avec ces caractères.
+- Une action qui porte un attribut dont la classe est introuvable (souvent un `use` oublié) est refusée à chaque appel ; en développement, l'analyse des contrôleurs lève une erreur qui nomme la classe et le `use` à ajouter. `#[RequireCapabilities([])]` refuse aussi l'action (et lève une erreur en développement) : nommez au moins une capacité. Les gestionnaires de `#[Nonce]` et `#[RequireCapabilities]` ne peuvent plus être retirés par le filtre `fern:core:controller:attribute_handlers`. Les attributs existants sans gestionnaire (`#[\Override]`, vos propres attributs) restent acceptés.
 
 ### Performance
 

@@ -32,6 +32,10 @@ class CapabilitiesHandler implements AttributesHandler {
       return true;
     }
 
+    if ($instance->capabilities === []) {
+      return '#[RequireCapabilities] lists no capability';
+    }
+
     foreach ($instance->capabilities as $capability) {
       if (!current_user_can($capability)) {
         return "Missing required capability: {$capability}";

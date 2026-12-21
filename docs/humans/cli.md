@@ -54,6 +54,7 @@ Creates: `src/App/Controllers/ProductController.php`
 namespace App\Controllers;
 
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;

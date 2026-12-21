@@ -77,7 +77,7 @@ describe('handle', function (): void {
     expect($result)->toBe('Missing required capability: manage_options');
   });
 
-  it('returns true when no capabilities are required', function (): void {
+  it('refuses the action when the attribute lists no capability, instead of letting anyone in', function (): void {
     Functions\expect('current_user_can')->never();
 
     $result = (new CapabilitiesHandler())->handle(
@@ -87,7 +87,7 @@ describe('handle', function (): void {
       new FakeRequest([]),
     );
 
-    expect($result)->toBeTrue();
+    expect($result)->toBeString()->toContain('no capability');
   });
 
   it('short-circuits to true when the attribute is not a RequireCapabilities', function (): void {

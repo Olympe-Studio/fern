@@ -11,8 +11,19 @@ use Fern\Core\Services\Controller\AttributesManager;
 use Fern\Core\Services\HTTP\Request;
 use Tests\Fixtures\FakeRequest;
 
-class AttributesManagerSubject {
+#[Attribute(Attribute::TARGET_METHOD)]
+class AttributesManagerMarker {}
+
+class AttributesManagerParent {
+  public function overridden(): void {}
+}
+
+class AttributesManagerSubject extends AttributesManagerParent {
   public function bare(): void {}
+
+  #[\Override]
+  #[AttributesManagerMarker]
+  public function overridden(): void {}
 
   #[Nonce('save_settings')]
   public function nonceGuarded(): void {}
@@ -23,6 +34,10 @@ class AttributesManagerSubject {
   #[Nonce('save_settings')]
   #[RequireCapabilities(['manage_options'])]
   public function doubleGuarded(): void {}
+
+  // What `#[Nonce('save_settings')]` becomes in a controller of App\Controllers that lacks its `use`.
+  #[\App\Controllers\Nonce('save_settings')]
+  public function unimportedNonce(): void {}
 }
 
 class NotAHandler {
@@ -102,17 +117,32 @@ describe('boot and handler registration', function (): void {
     $manager = AttributesManager::getInstance();
     $handlers = (new ReflectionProperty(AttributesManager::class, 'handlers'))->getValue($manager);
 
-    expect($handlers)->toBe([]);
+    expect(array_keys($handlers))->toEqualCanonicalizing([RequireCapabilities::class, Nonce::class]);
   });
 
-  it('falls back to an empty handler set when the filter returns a non-array', function (): void {
+  it('falls back to the nonce and capability handlers alone when the filter returns a non-array', function (): void {
     Functions\when('apply_filters')->justReturn('broken');
 
     AttributesManager::boot();
     $manager = AttributesManager::getInstance();
+    $handlers = (new ReflectionProperty(AttributesManager::class, 'handlers'))->getValue($manager);
 
-    expect((new ReflectionProperty(AttributesManager::class, 'handlers'))->getValue($manager))->toBe([]);
+    expect(array_keys($handlers))->toEqualCanonicalizing([RequireCapabilities::class, Nonce::class]);
   });
+});
+
+describe('core guards', function (): void {
+  it('keeps checking the nonce and the capabilities when the filter removes their handlers', function (string $method): void {
+    setManagerAction(['action' => 'x', 'args' => []]);
+    Functions\when('apply_filters')->justReturn([]);
+    Functions\when('wp_verify_nonce')->justReturn(false);
+    Functions\when('current_user_can')->justReturn(false);
+    AttributesManager::boot();
+    $manager = AttributesManager::getInstance();
+
+    expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), $method, new FakeRequest([])))
+      ->toThrow(AttributeValidationException::class);
+  })->with(['nonceGuarded', 'capabilityGuarded']);
 });
 
 describe('register validation', function (): void {
@@ -159,13 +189,11 @@ describe('validateMethod success branches', function (): void {
       ->toBeTrue();
   });
 
-  it('skips attributes that have no registered handler', function (): void {
+  it('accepts existing attributes that have no handler, like #[\\Override] or a marker of the app', function (): void {
     setManagerAction(['action' => 'x', 'args' => []]);
-    Functions\when('apply_filters')->justReturn([]);
-    AttributesManager::boot();
-    $manager = AttributesManager::getInstance();
+    $manager = bootManagerWithDefaults();
 
-    expect($manager->validateMethod(new AttributesManagerSubject(), 'nonceGuarded', new FakeRequest([])))
+    expect($manager->validateMethod(new AttributesManagerSubject(), 'overridden', new FakeRequest([])))
       ->toBeTrue();
   });
 });
@@ -202,6 +230,14 @@ describe('validateMethod failure branches', function (): void {
 
     expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), 'doubleGuarded', new FakeRequest([])))
       ->toThrow(AttributeValidationException::class, 'Validation failed for method');
+  });
+
+  it('refuses an action whose attribute names a class that does not exist', function (): void {
+    setManagerAction(['action' => 'x', 'args' => []]);
+    $manager = bootManagerWithDefaults();
+
+    expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), 'unimportedNonce', new FakeRequest([])))
+      ->toThrow(AttributeValidationException::class, 'App\\Controllers\\Nonce');
   });
 
   it('throws when the reflected method does not exist', function (): void {

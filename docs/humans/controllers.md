@@ -243,6 +243,8 @@ Actions are controller methods that can be called from the frontend using `callA
 ### Defining Actions
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Nonce;
+
 class ContactController extends ViewController implements Controller {
     public static string $handle = '12';
 
@@ -310,6 +312,8 @@ Share actions across multiple controllers using traits:
 
 ```php
 // src/App/Actions/FormActions.php
+use Fern\Core\Services\Actions\Attributes\Nonce;
+
 trait FormActions {
     #[Nonce('newsletter')]
     public function subscribeNewsletter(Request $request): Reply {
@@ -360,6 +364,8 @@ declare(strict_types=1);
 namespace App\Controllers\Admin;
 
 use App\Services\Controllers\ViewController;
+use Fern\Core\Services\Actions\Attributes\Nonce;
+use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\AdminController;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
@@ -450,6 +456,8 @@ class AdvancedSettingsController extends ViewController implements Controller {
 
 Fern uses PHP 8+ attributes for declarative security on actions.
 
+Import each attribute with its `use` line. An action carrying an attribute whose class does not exist is refused on every request, and in development the controller scan throws an error that names the class and the `use` line to add. Existing attributes without a handler, such as PHP's `#[\Override]` or your own marker attributes, are accepted.
+
 ### #[Nonce]
 
 Validates WordPress nonces automatically.
@@ -495,6 +503,8 @@ public function publishAction(Request $request): Reply {
     // Requires BOTH capabilities
 }
 ```
+
+List at least one capability: `#[RequireCapabilities([])]` refuses the action, and throws at the controller scan in development.
 
 **Common WordPress Capabilities:**
 | Capability | Description |
@@ -553,6 +563,10 @@ public function getUserCategoryData(Request $request): Reply {
 Stack multiple attributes for comprehensive security:
 
 ```php
+use Fern\Core\Services\Actions\Attributes\CacheReply;
+use Fern\Core\Services\Actions\Attributes\Nonce;
+use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
+
 #[Nonce('save_settings')]
 #[RequireCapabilities(['manage_options'])]
 #[CacheReply(ttl: 600)]
@@ -642,6 +656,8 @@ class EverythingController extends ViewController implements Controller {
 ### 2. Use Traits for Shared Actions
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Nonce;
+
 trait CartActions {
     #[Nonce('cart')]
     public function addToCart(Request $request): Reply { }
