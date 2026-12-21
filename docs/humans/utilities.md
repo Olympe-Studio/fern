@@ -1,10 +1,10 @@
 # Utilities
 
-> Helper classes for caching, JSON operations and logging
+> Helper classes for caching, JSON and type conversion
 
 ## Overview
 
-Fern provides three utility classes: `Cache` for in-memory and persistent caching with expiration, `JSON` for safe JSON encoding/decoding with modern PHP features, and `Logger` for log files.
+Fern provides three utility classes in `Fern\Core\Utils`: `Cache` for in-memory and persistent caching with expiration, `JSON` for JSON encoding and decoding, and `Types` to turn untyped values (action args, URL parameters, WordPress return values) into typed ones. The logger has its own page: [Logger](./logger.md).
 
 ---
 
@@ -99,9 +99,9 @@ Cache::set('short_lived', $data, persist: true, expiration: 3600);
 Cache::set('long_lived', $data, persist: true, expiration: 86400);
 ```
 
-#### `Cache::useMemo(callable $callback, array $dependencies = [], int $expiration = 14400, bool $persist = false): callable`
+#### `Cache::useMemo(callable $callback, array $dependencies = [], int $expiration = 14400, bool $persist = false): mixed`
 
-Memoizes a callback based on dependencies (similar to React's `useMemo`).
+Memoizes a callback based on dependencies (similar to React's `useMemo`). The declared return type is `mixed`; the value is a `\Closure`: call it to get the result.
 
 **Parameters:**
 | Name | Type | Required | Default | Description |
@@ -111,9 +111,9 @@ Memoizes a callback based on dependencies (similar to React's `useMemo`).
 | `$expiration` | `int` | No | `14400` | TTL in seconds |
 | `$persist` | `bool` | No | `false` | Save to persistent cache |
 
-**Returns:** `callable` - Memoized function
+**Returns:** a `\Closure`. Its first call runs `$callback` with the arguments it receives and stores the result; later calls with the same key return the stored result without running `$callback` (whatever arguments they pass: put the values that change the result in `$dependencies`)
 
-**Throws:** `InvalidArgumentException` if dependencies are not serializable
+**Throws:** `InvalidArgumentException` if dependencies are not serializable. Calling the closure throws `RuntimeException` (with the original exception as previous) when `$callback` throws
 
 **Example:**
 ```php
@@ -135,10 +135,11 @@ $report = $getReport();
 
 // Memoize database query, kept for one hour
 $getProducts = Cache::useMemo(
-    function() {
-        return Timber::get_posts([
+    function() use ($category) {
+        return get_posts([
             'post_type' => 'product',
-            'posts_per_page' => -1,
+            'posts_per_page' => 100,
+            'product_cat' => $category,
         ]);
     },
     ['products', $category], // Same values on every request
@@ -234,7 +235,7 @@ return $stats;
 $products = Cache::get('products:all');
 
 if ($products === null) {
-    $products = Timber::get_posts(['post_type' => 'product', 'posts_per_page' => -1]);
+    $products = get_posts(['post_type' => 'product', 'posts_per_page' => 100]);
     Cache::set('products:all', $products, persist: true, expiration: 3600);
 }
 
@@ -299,9 +300,9 @@ Encodes data to JSON string.
 | `$data` | `mixed` | Yes | Data to encode |
 | `$flags` | `int\|null` | No | JSON flags (defaults to unicode-safe settings) |
 
-**Returns:** `string|false` - JSON string or `false` on failure
+**Returns:** `string|false` - JSON string. With the default flags, a value that cannot be encoded throws `JsonException`; with flags of your own that leave out `JSON_THROW_ON_ERROR`, it returns `false`
 
-**Default Flags:** `JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR`
+**Default Flags:** `JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR`. Flags you pass replace them, they are not added to them
 
 **Example:**
 ```php
@@ -317,8 +318,8 @@ $json = JSON::encode(['text' => 'Héllo Wörld']);
 $json = JSON::encode([1, 2, 3]);
 // '[1,2,3]'
 
-// Custom flags
-$json = JSON::encode($data, JSON_PRETTY_PRINT);
+// Custom flags (they replace the default ones)
+$json = JSON::encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 ```
 
 #### `JSON::decode(string $json, bool $associative = false, int $depth = 512, int $flags = 0): mixed`
@@ -333,7 +334,7 @@ Decodes JSON string to PHP data.
 | `$depth` | `int` | No | `512` | Max nesting depth |
 | `$flags` | `int` | No | `0` | JSON flags |
 
-**Returns:** `mixed` - Decoded value or `null` on error
+**Returns:** `mixed` - Decoded value, or `null` for an empty string or invalid JSON. With `JSON_THROW_ON_ERROR` in `$flags`, invalid JSON throws `JsonException` and an empty string `InvalidArgumentException`
 
 **Example:**
 ```php
@@ -419,7 +420,7 @@ Encodes data with pretty printing.
 |------|------|----------|-------------|
 | `$data` | `mixed` | Yes | Data to encode |
 
-**Returns:** `string|false` - Formatted JSON string
+**Returns:** `string|false` - Formatted JSON string (default flags plus `JSON_PRETTY_PRINT`: a value that cannot be encoded throws `JsonException`)
 
 **Example:**
 ```php
@@ -484,36 +485,36 @@ try {
 
 ---
 
+## Types
+
+`Fern\Core\Utils\Types` converts a value of any type to the type you need, without warnings and without throwing (except `getSafeSlug()`). Action args are decoded JSON and URL parameters are strings or arrays: read them through `Types` before you sanitize or use them. `Types` checks types; it does not escape or sanitize: still use `sanitize_text_field()`, `sanitize_email()`, `esc_html()` and the like.
+
+```php
+use Fern\Core\Utils\Types;
+
+$name = sanitize_text_field(Types::getSafeString($action->get('name')));
+$quantity = max(1, Types::getSafeInt($action->get('quantity', 1)));
+$page = max(1, Types::getSafeInt($request->getUrlParam('pg') ?? 1));
+$newsletter = Types::getSafeBool($action->get('newsletter'));
+```
+
+| Method | Returns |
+|--------|---------|
+| `getSafeString(mixed $value): string` | The string; a scalar cast to string; an object with `__toString()` as string; `''` for `null`, an array or another object |
+| `getSafeInt(mixed $value): int` | The int; a float, string, bool cast to int (a float out of range or not finite gives `0`); `0` otherwise |
+| `getSafeFloat(mixed $value): float` | The float; an int, string, bool cast to float; `0.0` otherwise |
+| `getSafeBool(mixed $value): bool` | For a string, `true` only for `'true'`, `'1'`, `'yes'`, `'on'` (any case); else the value cast to bool |
+| `getSafeArray(mixed $value): array` | The array; `[]` for `null`; any other value wrapped in a one-element array |
+| `getSafeEmail(mixed $value): string` | The string when it is a valid email (`FILTER_VALIDATE_EMAIL`), else `''` |
+| `getSafeUrl(mixed $value): string` | The string when it is a valid URL (`FILTER_VALIDATE_URL`), else `''` |
+| `getSafeSlug(mixed $value): string` | A lowercase slug: accents removed, characters other than letters, digits, spaces and `-` dropped, spaces and dashes collapsed to one `-`. Throws `RuntimeException` if a regular expression fails |
+| `getSafeWpValue(mixed $value): mixed` | `null` for a `WP_Error`, `false`, `''`, `[]`, `null` and the strings `'null'`, `'false'`, `'undefined'` (any case); else the value. For WordPress functions that return `false` or a `WP_Error` on failure |
+
+---
+
 ## Logger
 
-`Fern\Core\Logger\Logger` writes one line per message to `debug.log` in the folder of
-`WP_DEBUG_LOG` when it names a file or folder, else in `<root>/logs`. Fern creates that
-folder with mode `0750`.
-
-```php
-use Fern\Core\Logger\Logger;
-
-Logger::error('Payment refused', ['order' => $orderId]);
-Logger::warning('Stock low', ['sku' => $sku]);
-Logger::info('Feed imported');
-Logger::debug('Raw response', $body);
-
-Logger::useLogger('analytics.log'); // next messages go to logs/analytics.log
-Logger::useLogger();                // back to debug.log
-```
-
-Messages under the minimum level are not written. It is `WARNING` in production and `DEBUG`
-in development (`Fern::isDev()`); set it with `core.logger.level` (`debug`, `info`, `warning`
-or `error`):
-
-```php
-Fern::defineConfig([
-    'root' => __DIR__,
-    'core' => [
-        'logger' => ['level' => 'info'],
-    ],
-]);
-```
+`Fern\Core\Logger\Logger` (`Logger::error()`, `warning()`, `info()`, `debug()`, `useLogger()`) has its own page: [Logger](./logger.md).
 
 ---
 
@@ -571,5 +572,6 @@ try {
 ## See Also
 
 - [Core Classes](./core.md) - Singleton pattern used by Cache
+- [Logger](./logger.md) - Log files and levels
 - [HTTP Layer](./http.md) - Reply uses JSON encoding
 - [WordPress Integration](./wordpress.md) - Cache uses WordPress transients or the object cache

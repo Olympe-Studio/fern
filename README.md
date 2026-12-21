@@ -85,7 +85,7 @@ require_once __DIR__ . '/fern-config.php';
 
 ### 2. Configure Fern
 
-`fern-config.php` boots Fern. `root` is the folder that holds `App/`; `rendering_engine` renders the views. The `Vanilla` engine renders PHP files: `path` is the folder of the views, `blocks_path` the folder of the Gutenberg block views (both are required; the second may stay empty).
+`fern-config.php` boots Fern. `root` is the folder that holds `App/`; `rendering_engine` renders the views. The `Vanilla` engine renders PHP files: `path` is the folder of the views. Its constructor also requires `blocks_path`, which only a direct call of `Vanilla::renderBlock()` reads: Fern renders block and shortcode views from `path` too.
 
 ```php
 <?php
@@ -103,7 +103,7 @@ Fern::defineConfig([
 ]);
 ```
 
-Every other key is optional; [Core](./docs/humans/core.md) lists them. Two of them change what a fresh site answers:
+Every other key is optional; the [configuration reference](./docs/humans/reference.md) lists them. Two of them change what a fresh site answers:
 
 - `core.routes.enable`: search, author, tag, category and date archives and feeds answer 404 unless you list them (`'core' => ['routes' => ['enable' => ['search', 'feed']]]`).
 - `core.cache_dir`: Fern writes its routes cache in `wp-content/cache/fern/<hash>/`, which PHP must be able to write.
@@ -369,7 +369,8 @@ A logged-in user's nonce is tied to their session cookie: send the cookies (`cre
 
 ## Documentation
 
-- [Documentation index](./docs/humans/index.md): core, HTTP, controllers, views, WordPress hooks, frontend, CLI, testing
+- [Documentation index](./docs/humans/index.md): core, HTTP, controllers, views, WordPress hooks, frontend, CLI, testing, and one page per service (models, REST API, scheduler, pagination, mail, logger, blocks, SEO, I18N, images)
+- [Configuration and hooks reference](./docs/humans/reference.md): every config key and every `fern:*` hook
 - [Examples](./docs/examples/): complete controllers and actions
 - [Condensed docs for AI agents](./docs/ai/index.md)
 

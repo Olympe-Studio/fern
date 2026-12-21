@@ -121,7 +121,8 @@ class Views {
 
     if (!$doingBlock) {
       /**
-       * Allow context injection for views. It won't override existing ctx.
+       * Allow context injection for page views. Its result replaces the ctx, unless it is empty or null: return the
+       * ctx you received with your additions.
        *
        * @param array $ctx
        *

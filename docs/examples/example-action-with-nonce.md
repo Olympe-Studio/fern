@@ -23,16 +23,16 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
-use App\Services\Controllers\ViewController;
+use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
-use Timber\Timber;
+use Fern\Core\Utils\Types;
 
-class ContactPageController extends ViewController implements Controller {
+class ContactPageController extends Singleton implements Controller {
     public static string $handle = '12';
 
     /**
@@ -43,11 +43,11 @@ class ContactPageController extends ViewController implements Controller {
      * @return Reply The HTTP reply with rendered view
      */
     public function handle(Request $request): Reply {
-        $post = Timber::get_post();
+        $pageId = $request->getId();
 
         return new Reply(200, Views::render('ContactPage', [
-            'title' => $post->title(),
-            'content' => $post->content(),
+            'title' => get_the_title($pageId),
+            'content' => apply_filters('the_content', get_post_field('post_content', $pageId)),
             'nonces' => [
                 'contact_form' => wp_create_nonce('contact_form'),
             ],
@@ -66,13 +66,12 @@ class ContactPageController extends ViewController implements Controller {
     public function submitContact(Request $request): Reply {
         $action = $request->getAction();
 
-        $name = sanitize_text_field($action->get('name', ''));
-        $email = sanitize_email($action->get('email', ''));
-        $message = sanitize_textarea_field($action->get('message', ''));
+        $name = sanitize_text_field(Types::getSafeString($action->get('name')));
+        $email = sanitize_email(Types::getSafeString($action->get('email')));
+        $message = sanitize_textarea_field(Types::getSafeString($action->get('message')));
 
         if (!$this->validateContactForm($name, $email, $message)) {
             return new Reply(400, [
-                'success' => false,
                 'message' => 'Please fill in all required fields.',
             ]);
         }
@@ -81,13 +80,11 @@ class ContactPageController extends ViewController implements Controller {
 
         if (!$sent) {
             return new Reply(500, [
-                'success' => false,
                 'message' => 'Failed to send message. Please try again.',
             ]);
         }
 
         return new Reply(200, [
-            'success' => true,
             'message' => 'Thank you! Your message has been sent.',
         ]);
     }
@@ -102,7 +99,7 @@ class ContactPageController extends ViewController implements Controller {
      * @return bool True if valid, false otherwise
      */
     private function validateContactForm(string $name, string $email, string $message): bool {
-        if (empty($name) || empty($email) || empty($message)) {
+        if ($name === '' || $email === '' || $message === '') {
             return false;
         }
 
@@ -110,11 +107,7 @@ class ContactPageController extends ViewController implements Controller {
             return false;
         }
 
-        if (strlen($message) < 10) {
-            return false;
-        }
-
-        return true;
+        return strlen($message) >= 10;
     }
 
     /**
@@ -127,7 +120,7 @@ class ContactPageController extends ViewController implements Controller {
      * @return bool True if sent successfully
      */
     private function sendContactEmail(string $name, string $email, string $message): bool {
-        $to = get_option('admin_email');
+        $to = Types::getSafeString(get_option('admin_email'));
         $subject = sprintf('[%s] New Contact Form Submission', get_bloginfo('name'));
         $body = "Name: {$name}\nEmail: {$email}\n\nMessage:\n{$message}";
         $headers = ["Reply-To: {$email}"];
@@ -138,6 +131,8 @@ class ContactPageController extends ViewController implements Controller {
 ```
 
 ## Frontend Component (SolidJS/TypeScript)
+
+`callAction()` sends its third argument as the nonce: the action receives it as `args._nonce`, which `#[Nonce]` checks. A reply with a status outside 2xx comes back as `status: 'error'`, with the `message` of its JSON body in `error.message`.
 
 ```tsx
 // resources/src/components/ContactForm.tsx
@@ -162,7 +157,7 @@ export default function ContactForm(props: ContactFormProps) {
     setResult(null);
     setError(null);
 
-    const { data, error: actionError } = await callAction(
+    const reply = await callAction<{ message: string }>(
       'submitContact',
       {
         name: name(),
@@ -174,19 +169,20 @@ export default function ContactForm(props: ContactFormProps) {
 
     setLoading(false);
 
-    if (actionError) {
-      setError(actionError.message);
+    if (reply.status === 'error') {
+      // 403: the nonce is missing, invalid or expired (the page is older than the nonce).
+      setError(
+        reply.error.status === 403
+          ? 'This form has expired. Reload the page and try again.'
+          : reply.error.message
+      );
       return;
     }
 
-    if (data?.success) {
-      setResult(data.message);
-      setName('');
-      setEmail('');
-      setMessage('');
-    } else {
-      setError(data?.message || 'An error occurred');
-    }
+    setResult(reply.data.message);
+    setName('');
+    setEmail('');
+    setMessage('');
   };
 
   return (
@@ -275,9 +271,9 @@ const { title, content, nonces } = Astro.props;
 
 1. **Controller Renders Page**: The `handle()` method generates a nonce and passes it to the view
 2. **Nonce Sent to Frontend**: The nonce is available as `nonces.contact_form` in the template
-3. **Form Submission**: When the form is submitted, `callAction()` sends the nonce along with form data
-4. **Nonce Validation**: The `#[Nonce('contact_form')]` attribute automatically validates the nonce before executing `submitContact()`
-5. **Automatic Rejection**: If the nonce is invalid, the action returns a 403 error automatically
+3. **Form Submission**: `callAction()` POSTs to the URL of the page, with the `X-Fern-Action` header and the JSON body `{action, args: {...args, _nonce}, _nonce}`; the router gives it to the controller of that page, which owns `submitContact`
+4. **Nonce Validation**: The `#[Nonce('contact_form')]` attribute checks `args._nonce` with `wp_verify_nonce()` before `submitContact()` runs
+5. **Automatic Rejection**: If the nonce is missing, invalid or expired, the action does not run and the reply is 403
 6. **Action Executes**: If validation passes, the action processes the form and sends the email
 
 ## Security Features
@@ -291,8 +287,10 @@ const { title, content, nonces } = Astro.props;
 ## Key Points
 
 - The `#[Nonce]` attribute parameter must match the nonce name used in `wp_create_nonce()`
-- Nonces are automatically validated before the action method executes
-- Failed nonce validation returns a 403 Forbidden response automatically
+- `#[Action]` is required: without it the method is not callable from the browser (404)
+- Nonces are validated before the action method runs
+- A refused nonce answers 403: `Forbidden` in production; in development, JSON with `code: 'invalid_nonce'` and a message that names the expected nonce
+- A WordPress nonce lives 12 to 24 hours: a page kept longer in a full-page cache sends an expired nonce, and the action answers 403
 - Always sanitize user input even after nonce validation
 - Return appropriate HTTP status codes (400 for validation, 500 for server errors)
 
@@ -301,5 +299,5 @@ const { title, content, nonces } = Astro.props;
 1. Visit the contact page
 2. Fill in the form and submit
 3. Check that the email is sent to the admin email
-4. Try submitting with an expired or invalid nonce (should fail)
+4. Try submitting with an expired or invalid nonce (should fail with 403)
 5. Try submitting with missing fields (should show validation error)

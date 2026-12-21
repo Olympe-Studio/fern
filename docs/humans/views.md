@@ -4,15 +4,23 @@
 
 ## Overview
 
-The Views system provides template rendering through pluggable rendering engines. It handles data preparation, context merging, and template execution, bridging PHP controllers with frontend templates (typically Astro).
+The Views system provides template rendering through pluggable rendering engines. It handles data preparation, context merging, and template execution, bridging PHP controllers with templates: PHP files with the `Vanilla` engine, or an HTTP rendering service (such as an Astro server) with the `Remote` engine. The `rendering_engine` key of the config sets the engine.
 
 ## Quick Start
 
 ```php
-use Fern\Core\Services\Views\Views;
-use Fern\Core\Services\HTTP\Reply;
+<?php
+declare(strict_types=1);
 
-class ProductController extends ViewController implements Controller {
+namespace App\Controllers;
+
+use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Controller\Controller;
+use Fern\Core\Services\HTTP\Reply;
+use Fern\Core\Services\HTTP\Request;
+use Fern\Core\Services\Views\Views;
+
+class ProductController extends Singleton implements Controller {
     public static string $handle = 'product';
 
     public function handle(Request $request): Reply {
@@ -40,11 +48,11 @@ Renders a template with the provided data.
 |------|------|----------|-------------|
 | `$template` | `string` | Yes | Template name (without extension) |
 | `$data` | `array<string, mixed>` | No | Data to pass to template |
-| `$doingBlock` | `bool` | No | Whether rendering a Gutenberg block |
+| `$doingBlock` | `bool` | No | Whether rendering a Gutenberg block or a shortcode: the `fern:core:views:ctx` filter does not run, and the Remote engine uses its block cache |
 
 **Returns:** `string` - The rendered HTML
 
-**Throws:** `InvalidArgumentException` if data is not an array, or if the engine refuses the template name (see Template Resolution)
+**Throws:** `InvalidArgumentException` if no engine is configured (`rendering_engine` must implement `RenderingEngine`), if the `fern:core:views:data` filter returns something else than an array, if the engine refuses the template name (see Template Resolution), cannot find the template (Vanilla) or gets an answer outside 2xx (Remote)
 
 **Example:**
 ```php
@@ -65,9 +73,14 @@ $html = Views::render('Product', [
 ]);
 
 // In a controller
+global $wp_query;
+
 return new Reply(200, Views::render('Archive', [
-    'posts' => Timber::get_posts(),
-    'pagination' => Timber::get_pagination(),
+    'posts' => array_map(fn (\WP_Post $post): array => [
+        'title' => get_the_title($post),
+        'url' => get_permalink($post),
+    ], $wp_query->posts),
+    'pagination' => Pagination::getCurrentPagination(),
 ]));
 ```
 
@@ -77,13 +90,15 @@ Renders a block like `Views::render($template, $data, true)` and returns `$then(
 
 ### Template Resolution
 
-Templates are resolved based on the rendering engine configuration. With the typical Astro engine:
+Each engine turns the template name into what it renders:
 
-| Template Name | File Path |
-|---------------|-----------|
-| `'HomePage'` | `resources/src/pages/HomePage.astro` |
-| `'Product'` | `resources/src/pages/Product.astro` |
-| `'Admin/Settings'` | `resources/src/pages/Admin/Settings.astro` |
+| Template Name | Vanilla (`'path' => __DIR__ . '/views'`) | Remote (`http://bun:3000`) |
+|---------------|-------------------------------------------|----------------------------|
+| `'HomePage'` | `views/HomePage.php` | `POST http://bun:3000/HomePage` |
+| `'Product'` | `views/Product.php` | `POST http://bun:3000/Product` |
+| `'Admin/Settings'` | `views/Admin/Settings.php` | `POST http://bun:3000/Admin/Settings` |
+
+What the rendering service does with the path is up to it (an Astro server maps it to a page of `src/pages/`, for example).
 
 A template name is made of letters, digits, `-` and `_`, in segments joined by `/` (`'blocks/Hero'`). The engines refuse any other name with an `InvalidArgumentException`:
 
@@ -100,7 +115,7 @@ Views automatically merges the global application context into every render. The
 // Global context (set in App::boot())
 Context::set([
     'site_name' => 'My Site',
-    'current_user' => wp_get_current_user(),
+    'current_user' => wp_get_current_user()->display_name,
 ]);
 
 // In controller
@@ -112,7 +127,7 @@ Views::render('Page', [
 // In template, 'ctx' contains:
 // {
 //   site_name: 'My Site',
-//   current_user: {...},
+//   current_user: 'Ada',
 // }
 ```
 
@@ -123,6 +138,7 @@ Views::render('Page', [
 Create custom rendering engines by implementing this interface:
 
 ```php
+// Fern\Core\Services\Views\RenderingEngine
 interface RenderingEngine {
     public function render(string $template, array $data = []): string;
     public function renderBlock(string $block, array $data = []): string;
@@ -134,9 +150,9 @@ interface RenderingEngine {
 
 | Method | Description |
 |--------|-------------|
-| `render(string $template, array $data): string` | Render a full page template |
-| `renderBlock(string $block, array $data): string` | Render a Gutenberg block |
-| `boot(): void` | Initialize the engine |
+| `render(string $template, array $data): string` | Render a template. `Views::render()` calls it for pages, and for blocks and shortcodes too (`$doingBlock = true`) with every engine but `Remote` |
+| `renderBlock(string $block, array $data): string` | Render a block. Fern calls it only on the `Remote` engine (for its block cache); your own code may call it |
+| `boot(): void` | Initialize the engine. `Views` calls it once, before the first render of the request |
 
 ### Example: Custom Engine
 
@@ -149,6 +165,9 @@ use Fern\Core\Services\Views\RenderingEngine;
 class MyEngine implements RenderingEngine {
     private string $templateDir;
 
+    /**
+     * @param array{template_dir?: string} $options
+     */
     public function __construct(array $options = []) {
         $this->templateDir = $options['template_dir'] ?? '/templates';
     }
@@ -168,7 +187,8 @@ class MyEngine implements RenderingEngine {
         extract($data);
         ob_start();
         include $path;
-        return ob_get_clean();
+
+        return (string) ob_get_clean();
     }
 
     public function renderBlock(string $block, array $data = []): string {
@@ -181,6 +201,8 @@ class MyEngine implements RenderingEngine {
 
 ```php
 // In fern-config.php
+use Fern\Core\Fern;
+
 Fern::defineConfig([
     'root' => __DIR__,
     'rendering_engine' => new \App\Services\Rendering\MyEngine([
@@ -200,6 +222,7 @@ Sends each render to an external rendering service (like an Astro server) as a J
 ```php
 use Fern\Core\Services\Views\Engines\Remote;
 
+// In Fern::defineConfig([...])
 'rendering_engine' => new Remote([
     'protocol' => 'http',
     'host' => 'bun',
@@ -212,18 +235,20 @@ use Fern\Core\Services\Views\Engines\Remote;
 |--------|------|---------|-------------|
 | `protocol` | `string` | Required | `http` or `https` |
 | `host` | `string` | Required | Host of the rendering service |
-| `port` | `int` | Required | Port of the rendering service |
+| `port` | `int\|string` | Required | Port of the rendering service |
 | `sslverify` | `bool` | `true` | Verify the TLS certificate of the service (`https`); `false` for a self-signed certificate |
 
 Plain `http` suits a service on the same machine or private network: a name without a dot (a Docker service like `bun`), `localhost`, a `*.localhost` or `*.internal` name, a loopback or private IP. To any other host, Fern logs a warning once a day: the renders, and the data sent with them, travel in clear; use `https`.
 
-The request timeout (2.5 s) and headers (`Content-Type: application/json`) come from the `fern:core:views:engines:remote_timeout` and `fern:core:views:engines:remote_headers` filters. An answer outside 2xx throws an `InvalidArgumentException`.
+The body of the `POST` is the JSON of the data (the context in `ctx`). The request timeout (2.5 s) and headers (`Content-Type: application/json`) come from the `fern:core:views:engines:remote_timeout` and `fern:core:views:engines:remote_headers` filters; add a shared secret or a build id there. An answer outside 2xx throws an `InvalidArgumentException`.
 
 #### Block cache
 
 In production, the HTML of each block (a `Views::render()` with `$doingBlock = true`: Gutenberg blocks and shortcodes) is kept in the persistent cache (`Cache`, see [Utilities](./utilities.md#cache)) for one hour. The key covers the view, all the data sent (the context included), the service URL and the request headers: a page seen again makes no request for its unchanged blocks, and changing a block's data or the context renders it again. Pages are never cached, nor an empty answer or an error. Development (`Fern::isDev()`) renders every block.
 
 ```php
+use Fern\Core\Wordpress\Filters;
+
 // Keep blocks for a day, and never cache the Calendly block.
 Filters::on('fern:core:views:engines:remote_cache_ttl', function (int $ttl, string $view, array $data): int {
     return $view === 'blocks/Calendly' ? 0 : DAY_IN_SECONDS;
@@ -237,6 +262,8 @@ Return `0` to turn the cache off. Fern cannot tell when the rendering service ch
 By default each block makes its own blocking request, one after the other. Opt in to render the blocks of a content together:
 
 ```php
+use Fern\Core\Wordpress\Filters;
+
 Filters::on('fern:core:views:engines:remote_parallel', '__return_true');
 ```
 
@@ -250,17 +277,38 @@ While WordPress renders the blocks of a content (`the_content`, from priority 8 
 
 What sees the placeholder instead of the HTML: WordPress's `render_block` filters for that block, a parent block that reads its inner HTML, and a `the_content` callback of priority 9 or less hooked before Fern boots (a plugin). Blocks rendered outside a content (a shortcode, `render_block()` in a controller, the editor preview) and blocks rendered by a `fern:gutenberg:render_block_override` keep rendering right away.
 
-### VanillaEngine
+### Vanilla
 
-Traditional PHP templates.
+Renders PHP files: each key of the data becomes a variable of the template (`$title`, `$ctx`…), and what the file prints is the HTML.
 
 ```php
-use Fern\Core\Services\Views\Engines\VanillaEngine;
+use Fern\Core\Services\Views\Engines\Vanilla;
 
-'rendering_engine' => new VanillaEngine([
-    'template_dir' => __DIR__ . '/templates',
+// In Fern::defineConfig([...])
+'rendering_engine' => new Vanilla([
+    'path' => __DIR__ . '/views',
+    'blocks_path' => __DIR__ . '/views/blocks',
 ]),
 ```
+
+**Options:**
+| Option | Type | Description |
+|--------|------|-------------|
+| `path` | `string` | Required. The folder of the views. It must exist: the first render throws an `InvalidArgumentException` otherwise |
+| `blocks_path` | `string` | Required by the constructor. Only `Vanilla::renderBlock()` reads it: Fern renders block and shortcode views with `Views::render()`, from `path` (a view named `blocks/Hero` is `views/blocks/Hero.php`) |
+
+```php
+<?php
+// views/Product.php
+/**
+ * @var string $title
+ * @var array<string, mixed> $ctx
+ */
+?>
+<h1><?= esc_html($title) ?></h1>
+```
+
+A missing file throws `InvalidArgumentException: Template not found. Check that you have set the correct path in your config.` The template runs inside an output buffer, so `wp_head()` and `wp_footer()` print into the page.
 
 ---
 
@@ -270,7 +318,7 @@ Customize view rendering using these filters:
 
 ### `fern:core:views:ctx`
 
-Inject global context into all views.
+Change the context of a page render (not of blocks and shortcodes). It receives the merged context (`Context::get()` plus the `ctx` passed to `render()`), and what it returns replaces it, unless it returns an empty array or null. Return the array you received, with your keys added.
 
 ```php
 use Fern\Core\Wordpress\Filters;
@@ -297,9 +345,12 @@ Filters::on('fern:core:views:ctx', function(array $ctx): array {
 
 ### `fern:core:views:data`
 
-Modify view data before rendering.
+Modify view data before rendering, pages and blocks alike, after the context is merged. It must return an array.
 
 ```php
+use Fern\Core\Fern;
+use Fern\Core\Wordpress\Filters;
+
 Filters::on('fern:core:views:data', function(array $data): array {
     // Add timestamp to all views
     $data['rendered_at'] = time();
@@ -318,9 +369,12 @@ Filters::on('fern:core:views:data', function(array $data): array {
 
 ### `fern:core:views:result`
 
-Modify rendered HTML before sending.
+Modify the HTML of each render (pages and blocks) before it is returned.
 
 ```php
+use Fern\Core\Fern;
+use Fern\Core\Wordpress\Filters;
+
 Filters::on('fern:core:views:result', function(string $html): string {
     // Minify in production
     if (Fern::isNotDev()) {
@@ -408,13 +462,23 @@ const { ctx } = Astro.props;
 const { nonces } = Astro.props;
 ---
 
-<script define:vars={{ nonce: nonces.form_action }}>
+<form id="contact" data-nonce={nonces.form_action}>
+    <!-- fields -->
+</form>
+
+<script>
     import { callAction } from '@ferndev/core';
 
-    async function submitForm(data) {
-        const { data: result, error } = await callAction('submitForm', data, nonce);
-        // ...
-    }
+    const form = document.getElementById('contact') as HTMLFormElement;
+
+    form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const result = await callAction('submitForm', Object.fromEntries(new FormData(form)), form.dataset.nonce);
+
+        if (result.status === 'error') {
+            console.error(result.error.message);
+        }
+    });
 </script>
 ```
 
@@ -436,14 +500,14 @@ export default function AddToCart(props: Props) {
 
     const handleAdd = async () => {
         setLoading(true);
-        const { data, error } = await callAction('addToCart', {
+        const result = await callAction('addToCart', {
             product_id: props.productId,
             quantity: quantity(),
         }, props.nonce);
         setLoading(false);
 
-        if (error) {
-            alert(error.message);
+        if (result.status === 'error') {
+            alert(result.error.message);
         }
     };
 
@@ -470,7 +534,7 @@ export default function AddToCart(props: Props) {
 ### Passing Nonces
 
 ```php
-// Controller
+// In a controller
 public function handle(Request $request): Reply {
     return new Reply(200, Views::render('ContactPage', [
         'title' => 'Contact Us',
@@ -500,31 +564,35 @@ public function handle(Request $request): Reply {
 }
 ```
 
-### Passing Timber Posts
+### Passing Posts
 
 ```php
 public function handle(Request $request): Reply {
-    $posts = Timber::get_posts([
+    $query = new \WP_Query([
         'post_type' => 'post',
         'posts_per_page' => 10,
+        'paged' => Pagination::getCurrentPage(),
     ]);
+    update_post_thumbnail_cache($query);
 
     // Transform for frontend
-    $formattedPosts = array_map(fn($post) => [
+    $formattedPosts = array_map(fn (\WP_Post $post): array => [
         'id' => $post->ID,
-        'title' => $post->title(),
-        'excerpt' => $post->preview(20),
-        'url' => $post->link(),
-        'thumbnail' => $post->thumbnail()?->src() ?? '',
-        'date' => $post->date('F j, Y'),
-    ], $posts);
+        'title' => get_the_title($post),
+        'excerpt' => wp_trim_words(get_the_excerpt($post), 20),
+        'url' => get_permalink($post),
+        'thumbnail' => get_the_post_thumbnail_url($post, 'medium') ?: '',
+        'date' => get_the_date('F j, Y', $post),
+    ], $query->posts);
 
     return new Reply(200, Views::render('Blog', [
         'posts' => $formattedPosts,
-        'pagination' => Timber::get_pagination(),
+        'pagination' => Pagination::getCurrentPagination(totalPages: $query->max_num_pages),
     ]));
 }
 ```
+
+A [model](./models.md) (`PostTypeModel`) runs the same query with `Post::query(['posts_per_page' => 10, 'prime' => ['thumbnails']])`.
 
 ### Conditional Content
 
@@ -577,8 +645,8 @@ Views::render('Page', [
 ```php
 // Good: Transform in controller
 $product = [
-    'title' => $post->title(),
-    'price' => (float) get_field('price'),
+    'title' => get_the_title($post),
+    'price' => (float) get_post_meta($post->ID, 'price', true),
     'image' => get_the_post_thumbnail_url($post->ID, 'large'),
 ];
 
@@ -591,7 +659,7 @@ Views::render('Product', ['post' => $post]);
 ### 3. Use Context for Global Data
 
 ```php
-// In App::boot() or via filter
+// In App::boot() or an App/_*.php file
 Filters::on('fern:core:views:ctx', function(array $ctx): array {
     $ctx['site_logo'] = get_theme_mod('site_logo');
     $ctx['social_links'] = get_option('social_links', []);
@@ -605,12 +673,20 @@ Filters::on('fern:core:views:ctx', function(array $ctx): array {
 ### 4. Create Reusable View Helpers
 
 ```php
-// src/App/Services/ViewHelpers.php
+<?php
+// App/Services/ViewHelpers.php
+declare(strict_types=1);
+
+namespace App\Services;
+
 class ViewHelpers {
     public static function formatPrice(float $price): string {
         return number_format($price, 2, '.', ',');
     }
 
+    /**
+     * @return list<array{title: string, url: string, target: string}>
+     */
     public static function getMenuItems(string $location): array {
         $locations = get_nav_menu_locations();
         if (!isset($locations[$location])) {
@@ -618,7 +694,8 @@ class ViewHelpers {
         }
 
         $items = wp_get_nav_menu_items($locations[$location]);
-        return array_map(fn($item) => [
+
+        return array_map(fn (\WP_Post $item): array => [
             'title' => $item->title,
             'url' => $item->url,
             'target' => $item->target,
@@ -633,20 +710,22 @@ class ViewHelpers {
 
 ### Template Not Found
 
-**Problem:** `RuntimeException: Template not found`
+**Problem:** `InvalidArgumentException: Template not found` (Vanilla), or `Invalid template name`
 
 **Solutions:**
 1. Check template name matches file name (case-sensitive)
-2. Verify file exists in correct directory
+2. Verify file exists in the `path` folder of the Vanilla engine (block views too)
 3. Ensure rendering engine is properly configured
+4. Use letters, digits, `-`, `_` and `/` only in the name
+5. With the Remote engine, an error answer of the rendering service throws an `InvalidArgumentException` with its status: check the logs of the service
 
 ### Context Not Available
 
 **Problem:** `ctx` is undefined in template
 
 **Solutions:**
-1. Check Context is set in App::boot()
-2. Verify filter is returning an array
+1. Check Context is set in App::boot(), or by the `fern:core:ctx` filter
+2. Verify `fern:core:views:ctx` returns the array it received, with your keys: an empty array leaves the context as it was
 3. Ensure Views::render() is called (not direct engine render)
 
 ### Data Not Rendering
@@ -665,3 +744,4 @@ class ViewHelpers {
 - [Controllers](./controllers.md) - How controllers use Views
 - [Frontend Integration](./frontend.md) - @ferndev/core library
 - [Core Classes](./core.md) - Context management
+- [Blocks](./blocks.md) - Gutenberg blocks and shortcodes rendered with your views

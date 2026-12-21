@@ -101,7 +101,7 @@ class Router extends Singleton {
   }
 
   /**
-   * Checks if the router has passed
+   * Whether the router left the current request to WordPress instead of answering it with a controller.
    */
   public static function passed(): bool {
     return Router::getInstance()->didPass;

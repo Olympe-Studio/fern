@@ -26,16 +26,18 @@ wp fern:controller create <name> <handle> [--subdir=<subdir>] [--create-page] [-
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `<name>` | Yes | Controller class name (e.g., `Product`, `Home`, `Contact`) |
-| `<handle>` | Yes | Controller handle - page ID, post type, taxonomy, or `page` |
+| `<name>` | Yes | Controller class name in PascalCase (e.g., `Product`, `Home`, `Contact`); a trailing `Controller` is dropped. The file is named as you typed it and the class with its first letter uppercased: a lowercase name gives a file Fern skips |
+| `<handle>` | Yes | Controller handle - page ID, post type, taxonomy, `archive_<post type or taxonomy>`, `_default`, `_404`, or `page` to create a page and use its ID |
 
 **Options:**
 
 | Option | Description |
 |--------|-------------|
 | `--subdir=<subdir>` | Place controller in a subdirectory of `App/Controllers/` |
-| `--create-page` | When handle is `page`, automatically create a WordPress page |
+| `--create-page` | When handle is `page`, create the WordPress page without asking |
 | `--light` | Use minimal template without example actions |
+
+The controller renders a view named after it (`Views::render('Product', [])`): create that view (with the Vanilla engine, `views/Product.php`) before you open the page, or it answers 500.
 
 ### fern:routes
 
@@ -97,10 +99,11 @@ When PHP cannot write the cache folder, Fern keeps the data of these files in th
 wp fern:controller create Product product
 ```
 
-Creates: `src/App/Controllers/ProductController.php`
+Creates: `App/Controllers/ProductController.php`
 
 ```php
-<?php
+<?php declare(strict_types=1);
+
 namespace App\Controllers;
 
 use Fern\Core\Factory\Singleton;
@@ -143,14 +146,16 @@ wp fern:controller create Contact page --create-page
 This will:
 1. Create a new WordPress page titled "Contact"
 2. Get the new page ID (e.g., `42`)
-3. Create `src/App/Controllers/ContactController.php` with `$handle = '42'`
+3. Create `App/Controllers/ContactController.php` with `$handle = '42'`
 
 Output:
 ```
 Success: Page 'Contact' created with ID: 42
-Success: You can edit the page at : /wp-admin/post.php?post=42&action=edit
+Success: You can edit the page at : 
 Success: Controller Contact created successfully in /path/to/App/Controllers/ContactController.php
 ```
+
+The edit link is empty unless WP-CLI runs as a user who can edit the page (`--user=<admin login>`).
 
 ### Create a Page Controller (Interactive)
 
@@ -163,19 +168,17 @@ If `--create-page` is not specified, you'll be prompted:
 Would you like to create a new page and assign its ID to the controller? [y/n]
 ```
 
+Answering `n` stops the command without creating anything.
+
 ### Create Controller in Subdirectory
 
 ```bash
-wp fern:controller create Dashboard admin --subdir=Admin
+wp fern:controller create Invoice invoice --subdir=Shop
 ```
 
-Creates: `src/App/Controllers/Admin/DashboardController.php`
+Creates: `App/Controllers/Shop/InvoiceController.php`, in the namespace `App\Controllers\Shop` (the first letter of `--subdir` is uppercased).
 
-```php
-<?php
-namespace App\Controllers\Admin;
-// ...
-```
+The command writes front-end controllers only. For an admin page, add the `AdminController` trait and a `configure()` method to the generated class (see [Admin Controllers](./controllers.md#admin-controllers)).
 
 ### Create a Light Controller
 
@@ -186,7 +189,8 @@ wp fern:controller create Simple post --light
 Creates a minimal controller without example actions:
 
 ```php
-<?php
+<?php declare(strict_types=1);
+
 namespace App\Controllers;
 
 use Fern\Core\Factory\Singleton;
@@ -218,7 +222,7 @@ Creates controller for product category term pages.
 wp fern:controller create ProductArchive archive_product
 ```
 
-Creates controller for product archive page.
+Creates the controller of the product archive (`/products/` with `'has_archive' => true`). The WooCommerce shop is a page: its controller has the shop page's ID as handle.
 
 ---
 
@@ -233,6 +237,7 @@ Creates controller for product archive page.
 | `product_cat` | Taxonomy | Product category terms |
 | `category` | Taxonomy | Post category terms |
 | `archive_product` | Archive | Product post type archive |
+| `archive_product_cat` | Archive | An archive of the taxonomy, when no controller has the taxonomy's handle |
 | `_default` | Special | Fallback controller |
 | `_404` | Special | 404 error handler |
 
@@ -243,7 +248,8 @@ Creates controller for product archive page.
 ### Full Template (Default)
 
 ```php
-<?php
+<?php declare(strict_types=1);
+
 namespace App\Controllers;
 
 use Fern\Core\Factory\Singleton;
@@ -282,7 +288,8 @@ class NameController extends Singleton implements Controller {
 ### Light Template (`--light`)
 
 ```php
-<?php
+<?php declare(strict_types=1);
+
 namespace App\Controllers;
 
 use Fern\Core\Factory\Singleton;
@@ -310,19 +317,18 @@ class NameController extends Singleton implements Controller {
 # 1. Create the page and controller
 wp fern:controller create ContactForm page --create-page
 
-# 2. Create the Astro template
-# resources/src/pages/ContactForm.astro
+# 2. Create the view ContactForm
+# Vanilla engine: views/ContactForm.php; Remote engine: the page of your rendering server
 
 # 3. Add actions to the controller
-# src/App/Controllers/ContactFormController.php
+# App/Controllers/ContactFormController.php
 ```
 
 ### Setting Up Admin Pages
 
 ```bash
-# Create admin controllers in subdirectory
-wp fern:controller create Settings my-settings --subdir=Admin
-wp fern:controller create Reports my-reports --subdir=Admin
+# Scaffold in a subdirectory, then add the AdminController trait and configure()
+wp fern:controller create Settings my-settings --subdir=Admin --light
 ```
 
 ### Quick Prototyping
@@ -355,9 +361,9 @@ wp fern:cache:warm
 **Problem:** `Error: 'fern:controller' is not a registered wp command.`
 
 **Solution:** Ensure Fern is properly loaded:
-1. Check `fern-config.php` is included in theme's `functions.php`
-2. Verify WP-CLI is running in correct directory
-3. Run `wp cache flush` to clear WP-CLI cache
+1. Check that the theme is active (`wp theme list`)
+2. Check that its `functions.php` requires `vendor/autoload.php` and `fern-config.php`
+3. Verify WP-CLI runs on the right WordPress (`--path=<WordPress folder>`)
 
 ### Controller Already Exists
 
@@ -370,11 +376,11 @@ wp fern:cache:warm
 
 ### Template Not Found
 
-**Problem:** `Error: Template file not found`
+**Problem:** `Error: Template file not found at ...`
 
 **Solution:** Verify Fern framework installation:
 ```bash
-ls src/fern/src/CLI/templates/
+ls vendor/fern/core/src/CLI/templates/
 # Should show: Controller.php, LightController.php
 ```
 
@@ -384,13 +390,12 @@ ls src/fern/src/CLI/templates/
 
 **Solution:** Check:
 1. WordPress database connectivity
-2. User has `publish_pages` capability
-3. No duplicate page titles if enforced by plugins
+2. A plugin that refuses the page on `wp_insert_post_data` or `wp_insert_post_empty_content`
 
 ---
 
 ## See Also
 
 - [Controllers](./controllers.md) - Controller patterns and configuration
-- [Views](./views.md) - Creating Astro templates
+- [Views](./views.md) - Rendering engines and views
 - [Attributes](./controllers.md#security-attributes) - Nonce and capability attributes

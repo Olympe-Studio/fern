@@ -31,8 +31,9 @@ class FernControllerCommand {
    *
    * ## EXAMPLES
    *
-   *     wp fern:controller create MyNewController
-   *     wp fern:controller create AdminDashboard --handle=dashboard
+   *     wp fern:controller create Product product
+   *     wp fern:controller create Contact page --create-page
+   *     wp fern:controller create Invoice invoice --subdir=Shop --light
    *
    * @when after_wp_load
    *

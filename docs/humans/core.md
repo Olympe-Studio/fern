@@ -11,11 +11,12 @@ The core module provides the fundamental building blocks of Fern: configuration 
 ```php
 <?php
 use Fern\Core\Fern;
+use Fern\Core\Services\Views\Engines\Remote;
 
 // Bootstrap Fern in your fern-config.php
 Fern::defineConfig([
     'root' => __DIR__,
-    'rendering_engine' => new \App\Services\Astro\Astro(),
+    'rendering_engine' => new Remote(['protocol' => 'http', 'host' => 'bun', 'port' => 3000]),
     'core' => [
         'routes' => [
             'enable' => ['category_archive'],
@@ -47,13 +48,16 @@ Defines Fern configuration and boots the application. This is your primary entry
 |------|------|----------|-------------|
 | `$config` | `array<string, mixed>` | Yes | Configuration array with root, rendering_engine, core, theme, and other settings |
 
-**Throws:** `FernConfigurationExceptions` if App class not found
+**Throws:** `FernConfigurationExceptions` if `root` is missing, if the `fern:core:config` filter returns something else than an array, or if the `App\App` class (with a static `boot()`) is not found
 
 **Example:**
 ```php
+use Fern\Core\Fern;
+use Fern\Core\Services\Views\Engines\Remote;
+
 Fern::defineConfig([
     'root' => __DIR__,
-    'rendering_engine' => new \App\Services\Astro\Astro(),
+    'rendering_engine' => new Remote(['protocol' => 'http', 'host' => 'bun', 'port' => 3000]),
     'core' => [
         'routes' => [
             // The other route types (search, author_archive, tag_archive, date_archive) answer 404.
@@ -86,11 +90,12 @@ Fern::defineConfig([
 **Notes:**
 - This method triggers `fern:core:before_boot` and `fern:core:after_boot` events
 - After configuration, it calls `\App\App::boot()` automatically
-- The `root` key is required; all other keys are optional
+- The `root` key is required: the folder that holds `App/` (controllers in `App/Controllers/`, procedural files `App/_*.php`); all other keys are optional. The [configuration reference](./reference.md#configuration) lists every key Fern reads
+- `rendering_engine` is the engine of `Views::render()`: `Remote` or `Vanilla` (see [Views](./views.md#built-in-engines)), or your own `RenderingEngine`
 - `mailer.encryption`: without it, PHPMailer switches to TLS (STARTTLS) when the SMTP server offers it; `tls` or `ssl` force encryption; `none` sends in clear and makes `username` and `password` optional, for a local SMTP like Mailpit or MailHog (`'mailer' => ['from_name' => 'My Site', 'from_address' => 'noreply@example.com', 'host' => 'mailpit', 'port' => 1025, 'encryption' => 'none']`). A server that offers STARTTLS with a self-signed certificate needs `none` or a valid certificate
 - `core.routes.enable` lists the WordPress routes the site answers; see [Routes](#routes)
 - `core.cache_dir` sets the folder of the files Fern generates (routes cache, `includes.php`, `blocks-manifest.php`); by default `wp-content/cache/fern/<hash of the root>/`, created when missing. See [CLI](./cli.md#ferncachewarm) for `wp fern:cache:warm`
-- `core.images.settings.jpeg_quality` (an integer from 0 to 100) sets the quality of the JPEG files WordPress generates (thumbnails and other sizes): `'core' => ['images' => ['settings' => ['jpeg_quality' => 90]]]`. Without it, WordPress decides: 82 by default, or what a `wp_editor_set_quality` or `jpeg_quality` filter returns. Fern 2.x forced 100: set `100` to keep that quality
+- `core.images.settings.jpeg_quality` (an integer from 0 to 100) sets the quality of the JPEG files WordPress generates (thumbnails and other sizes): `'core' => ['images' => ['settings' => ['jpeg_quality' => 90]]]`. Without it, WordPress decides: 82 by default, or what a `wp_editor_set_quality` or `jpeg_quality` filter returns. Fern 2.x forced 100: set `100` to keep that quality. See [Images](./images.md) for the other image settings
 
 ---
 
@@ -100,11 +105,13 @@ Gets the current Fern framework version.
 
 **Signature:** `public static function getVersion(): string`
 
-**Returns:** `string` - The version string (e.g., "0.1.0")
+**Returns:** `string` - The version of the installed `fern/core` (`Fern::VERSION`)
 
 **Example:**
 ```php
-echo Fern::getVersion(); // "0.1.0"
+if (version_compare(Fern::getVersion(), '3.0.0', '<')) {
+    // Fern 2: core.routes.disable instead of core.routes.enable
+}
 ```
 
 ---
@@ -142,8 +149,8 @@ Checks if the current environment is NOT development.
 **Example:**
 ```php
 if (Fern::isNotDev()) {
-    // Production-only optimizations
-    wp_cache_add_non_persistent_groups(['fern']);
+    // Production-only: load the analytics script
+    wp_enqueue_script('analytics', get_theme_file_uri('assets/analytics.js'), [], null, true);
 }
 ```
 
@@ -171,7 +178,7 @@ Checks if the router has passed control back to WordPress.
 
 **Signature:** `public static function passed(): bool`
 
-**Returns:** `bool` - `true` if router didn't handle this request
+**Returns:** `bool` - `true` if the router, on `template_include`, left this request to WordPress and its template (a request whose main query found nothing, a sitemap, XML-RPC…). `false` before the router ran, and for requests that never reach `template_include` (REST, admin-ajax)
 
 **Example:**
 ```php
@@ -194,9 +201,10 @@ Retrieves the global application context.
 **Example:**
 ```php
 $context = Fern::context();
-echo $context['site_name'];
-echo $context['current_user']->display_name;
+echo esc_html($context['site_name'] ?? '');
 ```
+
+Same as `Context::get()`: the first call of the request builds the context (see [Context::boot()](#contextboot-void)).
 
 ---
 
@@ -240,6 +248,7 @@ $menus = Config::get('theme.menus', []);
 **Notes:**
 - Results are cached for subsequent lookups
 - Returns `$default` if any part of the path doesn't exist
+- The config also holds your own keys (`'app' => [...]`): `Config::get('app.api.key')` reads them the same way
 
 ---
 
@@ -258,9 +267,11 @@ Checks if a configuration key exists.
 
 **Example:**
 ```php
+use Fern\Core\Services\Mail\Mail;
+
 if (Config::has('mailer')) {
-    // Mailer is configured, safe to send emails
-    Mailer::send($email);
+    // SMTP is configured
+    Mail::send('ada@example.com', 'Welcome', 'emails/Welcome', ['name' => 'Ada']);
 }
 
 if (Config::has('app.features.dark_mode')) {
@@ -314,7 +325,7 @@ file_put_contents('/tmp/config-debug.json', $json);
 
 ### Configuration Filters
 
-You can modify configuration before it's applied using the `fern:core:config` filter:
+You can modify configuration before it's applied using the `fern:core:config` filter. It runs inside `Fern::defineConfig()`: hook it before that call (in `functions.php`, or a plugin), not in `App::boot()`. The `fern:core:config:after_boot` event then receives the `Config` instance.
 
 ```php
 use Fern\Core\Wordpress\Filters;
@@ -391,7 +402,7 @@ Context::set([
 ```
 
 **Notes:**
-- Replaces the whole context
+- Replaces the whole context (keep its values JSON-serializable: the Remote engine sends them with each render)
 - Called in `App::boot()`, before the context is first read, it sets the base: the `fern:core:ctx` filter receives it and its result is merged over it
 - Called after the first read, it replaces the built context for the rest of the request (the filter does not run again)
 
@@ -433,6 +444,9 @@ The filter runs at that first read, wherever it happens: in a page, the first `V
 
 **Example:**
 ```php
+use Fern\Core\Context;
+use Fern\Core\Wordpress\Filters;
+
 // In App::boot()
 Context::set(['site_name' => get_bloginfo('name')]);
 
@@ -491,12 +505,14 @@ Gets or creates the singleton instance.
 **Parameters:**
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `$args` | `array` | No | Constructor arguments (only used on first call) |
+| `$args` | `array` | No | Constructor arguments, each one an array (only used on first call) |
 
 **Returns:** `static` - The singleton instance
 
 **Example:**
 ```php
+use Fern\Core\Utils\Cache;
+
 // First call creates the instance
 $cache = Cache::getInstance();
 
@@ -513,6 +529,7 @@ assert($cache === $sameCache); // true
 3. **No unserialization** - `__wakeup()` is final and empty
 4. **One instance per class** - Stored in static `$_instances` array
 5. **Lazy initialization** - Instance created on first `getInstance()` call
+6. **`Singleton::flushInstances()`** forgets every instance (all classes): for tests. `Fern\Core\Testing\FernTest::reset()` does it while keeping the config
 
 ---
 
@@ -521,15 +538,19 @@ assert($cache === $sameCache); // true
 ### Bootstrap Sequence
 
 ```
-1. theme functions.php requires fern-config.php
+1. theme functions.php requires fern-config.php, which calls Fern::defineConfig()
 2. fern:core:before_boot event
-3. Configuration loaded and filtered
+3. Configuration filtered (fern:core:config) and stored
 4. fern:core:config:after_boot event
-5. Services boot (I18N, Autoloader, Mailer, WordPress, Router)
-6. Theme support registered
+5. Services boot: I18N, Views, the App/_*.php files (Autoloader), Cache;
+   then under WP-CLI the fern:* commands, otherwise Mailer, WordPress (excerpt, upload mimes, admin cleanup),
+   Images, Gutenberg and the Router (hooked on template_include)
+6. Theme support and menus hooked on after_setup_theme
 7. fern:core:after_boot event
 8. App::boot() called
 ```
+
+The `App/_*.php` files are included at step 5, before `App::boot()`: they can hook filters, but `Config` is the only Fern state they can read.
 
 ### Typical App::boot() Implementation
 
@@ -582,11 +603,11 @@ class App {
 
 **Problem:** `FernConfigurationExceptions: App class not found`
 
-**Solution:** Ensure you have an `App.php` file in the App namespace with a static `boot()` method:
+**Solution:** Ensure you have an `App.php` file in the App namespace with a static `boot()` method, and that Composer autoloads it (`"autoload": {"psr-4": {"App\\": "App/"}}`, then `composer dump-autoload`):
 
 ```php
 <?php
-// src/App/App.php
+// App/App.php
 namespace App;
 
 class App {
@@ -608,7 +629,7 @@ class App {
 **Debug:**
 ```php
 // Check all config
-dd(Config::all());
+error_log(print_r(Config::all(), true));
 
 // Check if key exists
 if (!Config::has('mykey')) {
@@ -623,3 +644,4 @@ if (!Config::has('mykey')) {
 - [HTTP Layer](./http.md) - Request, Reply, Action, File classes
 - [Controllers](./controllers.md) - Controller implementation guide
 - [WordPress Integration](./wordpress.md) - Events and Filters
+- [Configuration and hooks reference](./reference.md) - Every config key and `fern:*` hook

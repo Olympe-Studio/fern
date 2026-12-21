@@ -4,28 +4,35 @@
 
 ## Overview
 
-The HTTP layer provides a complete abstraction for handling incoming requests, building responses, processing frontend actions, and managing file uploads. These classes form the foundation of Fern's request/response cycle.
+Four classes carry a request through Fern. `Request` reads what the client sent, `Reply` builds and sends the response, `Action` holds the name and arguments of a `callAction()` call, and `File` validates and stores uploaded files. The router passes the `Request` to your controller's `handle()` method and to each action, and sends the `Reply` they return.
 
 ## Quick Start
 
 ```php
-use Fern\Core\Services\HTTP\Request;
-use Fern\Core\Services\HTTP\Reply;
+<?php
+declare(strict_types=1);
 
-class MyController extends ViewController implements Controller {
+namespace App\Controllers;
+
+use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Controller\Controller;
+use Fern\Core\Services\HTTP\Reply;
+use Fern\Core\Services\HTTP\Request;
+use Fern\Core\Services\Views\Views;
+
+class ProductsController extends Singleton implements Controller {
     public static string $handle = '42';
 
     public function handle(Request $request): Reply {
-        // Access request data
-        $page = $request->getUrlParam('page', 1);
+        // URL parameter, null when absent
+        $page = max(1, (int) ($request->getUrlParam('page') ?? 1));
 
-        if ($request->isPost()) {
-            $email = $request->getBodyParam('email');
-        }
+        // Body field of a POST form, null when absent
+        $email = $request->isPost() ? $request->getBodyParam('email') : null;
 
-        // Return response
-        return new Reply(200, Views::render('MyPage', [
-            'data' => $this->getData(),
+        return new Reply(200, Views::render('Products', [
+            'page' => $page,
+            'email' => $email,
         ]));
     }
 }
@@ -35,45 +42,48 @@ class MyController extends ViewController implements Controller {
 
 ## Request
 
-HTTP request wrapper with WordPress context integration. Provides access to all request data including headers, body, files, URL parameters, cookies, and WordPress-specific conditionals.
+`Fern\Core\Services\HTTP\Request` wraps the incoming HTTP request and the WordPress query. It gives the headers, body, files, URL parameters and cookies, and the WordPress conditionals.
+
+Fern removes the slashes WordPress adds to `$_GET`, `$_POST` and `$_COOKIE` (`wp_magic_quotes()`): URL parameters, form fields and cookies come back as the client sent them. They are not sanitized: sanitize them before use.
 
 ### Getting the Request
+
+The router passes the request to `handle(Request $request)` and to each `#[Action]` method. Anywhere else (a service, a hook callback):
 
 ```php
 use Fern\Core\Services\HTTP\Request;
 
-// In a controller (preferred)
-public function handle(Request $request): Reply {
-    // $request is injected automatically
-}
-
-// Anywhere else
 $request = Request::getCurrent();
-// or
+// Request extends Singleton: the same object
 $request = Request::getInstance();
 ```
+
+Do not write `new Request()`: it reads the superglobals into a second object that Fern does not use. In tests, `Fern\Core\Testing\TestRequest` builds a request from a method, a URL, headers and a body (see [Testing your theme](./testing.md)).
 
 ### HTTP Method Checks
 
 | Method | Description |
 |--------|-------------|
-| `isGet(): bool` | Check if GET request |
-| `isPost(): bool` | Check if POST request |
-| `isPut(): bool` | Check if PUT request |
-| `isDelete(): bool` | Check if DELETE request |
-| `isPatch(): bool` | Check if PATCH request |
-| `isHead(): bool` | Check if HEAD request |
-| `isOptions(): bool` | Check if OPTIONS request |
+| `isGet(): bool` | The method is `GET` |
+| `isPost(): bool` | The method is `POST` |
+| `isPut(): bool` | The method is `PUT` |
+| `isDelete(): bool` | The method is `DELETE` |
+
+There is no `isPatch()`, `isHead()` or `isOptions()`: compare `getMethod()`, which is always upper case.
 
 **Example:**
 ```php
-if ($request->isPost()) {
-    // Handle form submission
-    $data = $request->getBody();
-}
+public function handle(Request $request): Reply {
+    if ($request->isDelete() || $request->getMethod() === 'PATCH') {
+        return new Reply(405, ['error' => 'Method not allowed']);
+    }
 
-if ($request->isDelete()) {
-    return new Reply(405, ['error' => 'Method not allowed']);
+    if ($request->isPost()) {
+        // Handle the form submission
+        $data = $request->getBody();
+    }
+
+    return new Reply(200, Views::render('Page'));
 }
 ```
 
@@ -81,54 +91,64 @@ if ($request->isDelete()) {
 
 | Method | Description |
 |--------|-------------|
-| `isAction(): bool` | Fern action request (has X-Fern-Action header) |
-| `isAjax(): bool` | WordPress AJAX request |
-| `isREST(): bool` | WordPress REST API request |
-| `isCRON(): bool` | WordPress cron request |
-| `isCLI(): bool` | WP-CLI request |
-| `isXMLRPC(): bool` | XML-RPC request |
-| `isAutoSave(): bool` | WordPress autosave request |
-| `isSitemap(): bool` | Sitemap request |
-| `isSideRequest(): bool` | Any background request (AJAX, REST, CRON, CLI) |
+| `isAction(): bool` | The request carries an `X-Fern-Action` header, whatever its case. On the front end, the router runs an action only for a POST with this header |
+| `isAjax(): bool` | `wp_doing_ajax()`: a request to `admin-ajax.php`, not any XHR or `fetch()` call |
+| `isREST(): bool` | The `REST_REQUEST` constant is set (WordPress REST API) |
+| `isCRON(): bool` | `wp_doing_cron()` |
+| `isCLI(): bool` | The `WP_CLI` constant is set |
+| `isXMLRPC(): bool` | The `XMLRPC_REQUEST` constant is set |
+| `isAutoSave(): bool` | The `DOING_AUTOSAVE` constant is set |
+| `isSitemap(): bool` | The file name of the URL path contains `sitemap` and ends with `.xml`. The query string is never read |
+| `isSideRequest(): bool` | `isAjax()`, `isREST()`, `isCRON()` or `isCLI()` |
 
 **Example:**
 ```php
-if ($request->isAction()) {
-    // This is a frontend action call
-    $action = $request->getAction();
-}
+use Fern\Core\Services\HTTP\Request;
+use Fern\Core\Wordpress\Events;
 
-if ($request->isSideRequest()) {
-    // Don't render full HTML for background requests
-    return new Reply(200, ['data' => $result]);
-}
+Events::on('init', function (): void {
+    $request = Request::getCurrent();
+
+    // Count page views only: skip admin-ajax, REST, cron, WP-CLI and Fern actions
+    if ($request->isSideRequest() || $request->isAction()) {
+        return;
+    }
+
+    // Record the view of $request->getUri()
+});
 ```
 
 ### URL Parameters
 
-#### `getUrlParam(string $key, mixed $default = null): mixed`
+URL parameters come from `$_GET`. A parameter written `tags[]=a&tags[]=b` comes back as an array.
 
-Gets a URL query parameter.
+#### `getUrlParam(string $key): mixed`
+
+Gets a URL parameter, `null` when it is absent. There is no default argument: use `??`.
 
 ```php
 // URL: /products?page=2&sort=price
-$page = $request->getUrlParam('page', 1);        // 2
-$sort = $request->getUrlParam('sort');           // "price"
-$filter = $request->getUrlParam('filter', 'all'); // "all" (default)
+$page = (int) ($request->getUrlParam('page') ?? 1);  // 2
+$sort = $request->getUrlParam('sort');               // "price"
+$filter = $request->getUrlParam('filter') ?? 'all';  // "all" (absent)
 ```
 
-#### `getUrlParams(): array`
+#### `getUrlParams(): ?array`
 
-Gets all URL parameters.
+Gets all URL parameters. It never returns `null` in practice: an empty array when there are none.
 
 ```php
 $params = $request->getUrlParams();
 // ['page' => '2', 'sort' => 'price']
 ```
 
+#### `getQueryString(): ?array`
+
+Same array as `getUrlParams()`, parsed, not the raw query string.
+
 #### `hasUrlParam(string $name): bool`
 
-Checks if a URL parameter exists.
+Checks if a URL parameter is set (`isset()`): `?search=` counts as set, a parameter set to `null` by `addUrlParam()` does not.
 
 ```php
 if ($request->hasUrlParam('search')) {
@@ -138,7 +158,7 @@ if ($request->hasUrlParam('search')) {
 
 #### `hasNotUrlParam(string $name): bool`
 
-Checks if a URL parameter does NOT exist.
+The opposite of `hasUrlParam()`.
 
 ```php
 if ($request->hasNotUrlParam('page')) {
@@ -148,7 +168,7 @@ if ($request->hasNotUrlParam('page')) {
 
 #### `addUrlParam(string $name, mixed $value): Request`
 
-Adds a URL parameter (for internal use).
+Adds or replaces a URL parameter in the request object. Later `getUrlParam()` calls see it; `$_GET` and WordPress do not.
 
 ```php
 $request->addUrlParam('processed', true);
@@ -156,7 +176,7 @@ $request->addUrlParam('processed', true);
 
 #### `removeUrlParam(string $name): Request`
 
-Removes a URL parameter.
+Removes a URL parameter from the request object, not from `$_GET`.
 
 ```php
 $request->removeUrlParam('temp');
@@ -164,53 +184,68 @@ $request->removeUrlParam('temp');
 
 ### Request Body
 
-#### `getBody(): array|string`
+Fern reads and decodes the body once, on the first call to `getBody()`, `getBodyParam()`, `getFiles()` or `getAction()` (or `toArray()`). A request whose body Fern never reads (a REST or admin request) does not pay for it.
 
-Gets the parsed request body. Fern reads and decodes the body on the first call to `getBody()`, `getBodyParam()`, `getFiles()` or `getAction()`, once: a request whose body Fern never reads (a REST or admin request) does not pay for it.
+| Content type of the request | What `getBody()` returns |
+|-----------------------------|--------------------------|
+| `application/json` | The decoded JSON as an array; `[]` when the JSON is invalid or is not an object or an array |
+| `application/x-www-form-urlencoded` | The fields, parsed with `parse_str()` |
+| `multipart/form-data`, POST | `$_POST`, without WordPress' slashes; the files go to `getFiles()` |
+| `multipart/form-data`, other methods | The fields parsed by `request_parse_body()` (PHP 8.4 and later); `[]` on older PHP or a malformed body |
+| No content type, an empty body, any other type | `[]` |
+
+#### `getBody(): mixed`
+
+Gets the parsed body: always an array, following the table above.
 
 ```php
-// For JSON requests
+// JSON request: {"email": "user@example.com", "name": "John"}
 $body = $request->getBody();
 // ['email' => 'user@example.com', 'name' => 'John']
-
-// For form submissions
-$body = $request->getBody();
-// ['field1' => 'value1', 'field2' => 'value2']
 ```
 
-#### `getBodyParam(string $key, mixed $default = null): mixed`
+#### `getBodyParam(string $key): mixed`
 
-Gets a specific body parameter.
+Gets one field of the body, `null` when it is absent. There is no default argument: use `??`.
 
 ```php
 $email = $request->getBodyParam('email');
-$name = $request->getBodyParam('name', 'Anonymous');
+$name = $request->getBodyParam('name') ?? 'Anonymous';
 ```
 
-#### `getRawBody(): string`
+#### `getFiles(): ?array`
 
-Gets the raw, unparsed request body.
+Gets the uploaded files of a multipart body, in the shape of `$_FILES` (`name`, `type`, `tmp_name`, `error`, `size` per field). `null` when the body is not `multipart/form-data`. For a multipart POST it is `$_FILES`; for a multipart PUT or PATCH it is the files `request_parse_body()` returns, which `$_FILES` does not hold. To get `File` objects, see [`File::getAllFromCurrentRequest()`](#filegetallfromcurrentrequest-array).
 
 ```php
-$rawBody = $request->getRawBody();
-$signature = hash_hmac('sha256', $rawBody, $secret);
+$files = $request->getFiles();
+$avatar = $files['avatar'] ?? null;
+```
+
+#### The raw body
+
+There is no `getRawBody()`. Read `php://input` (empty for a multipart POST):
+
+```php
+$rawBody = (string) file_get_contents('php://input');
+$signature = hash_hmac('sha256', $rawBody, (string) getenv('WEBHOOK_SECRET'));
 ```
 
 ### Headers
 
-#### `getHeader(string $key): string|null`
+#### `getHeader(string $header): mixed`
 
-Gets a specific request header.
+Gets a request header, whatever the case of its name: a string, or `null` when absent.
 
 ```php
 $contentType = $request->getHeader('Content-Type');
-$authorization = $request->getHeader('Authorization');
+$authorization = $request->getHeader('authorization');
 $customHeader = $request->getHeader('X-Custom-Header');
 ```
 
 #### `getHeaders(): array`
 
-Gets all request headers.
+Gets all request headers, from `getallheaders()`, with their names as the server gives them. Fern leaves the `Cookie` header out: read cookies with `getCookie()`.
 
 ```php
 $headers = $request->getHeaders();
@@ -221,7 +256,7 @@ foreach ($headers as $name => $value) {
 
 #### `hasHeader(string $header): bool`
 
-Checks if a header exists.
+Checks if a header is present, whatever the case of its name. A header sent with an empty value is present.
 
 ```php
 if ($request->hasHeader('Authorization')) {
@@ -231,7 +266,7 @@ if ($request->hasHeader('Authorization')) {
 
 #### `getUserAgent(): string`
 
-Gets the User-Agent header.
+Gets the User-Agent (`$_SERVER['HTTP_USER_AGENT']`), `''` when none.
 
 ```php
 $ua = $request->getUserAgent();
@@ -242,9 +277,9 @@ if (str_contains($ua, 'Mobile')) {
 
 ### Cookies
 
-#### `getCookie(string $name): string|null`
+#### `getCookie(string $cookie): string|null`
 
-Gets a specific cookie.
+Gets a cookie, `null` when it is absent or is an array (`name[]=…`).
 
 ```php
 $sessionId = $request->getCookie('session_id');
@@ -259,9 +294,9 @@ Gets all cookies.
 $cookies = $request->getCookies();
 ```
 
-#### `hasCookie(string $name): bool`
+#### `hasCookie(string $cookie): bool`
 
-Checks if a cookie exists.
+Checks if a cookie is set.
 
 ```php
 if ($request->hasCookie('remember_me')) {
@@ -271,9 +306,11 @@ if ($request->hasCookie('remember_me')) {
 
 ### WordPress Context
 
+These methods ask WordPress, so they answer once WordPress has run its main query (in a controller, an action, a view). On `init` they do not know the page yet.
+
 #### `getId(): int`
 
-Gets the ID of the queried post, page or term, `-1` when there is none. Same as `getCurrentId()`: it asks WordPress at each call, so a controller gets the ID of the post the page shows.
+Gets the ID of the queried post, page or term, `-1` when there is none. Same as `getCurrentId()`.
 
 ```php
 $postId = $request->getId();
@@ -282,7 +319,11 @@ $post = get_post($postId);
 
 #### `getCurrentId(): int`
 
-Gets the current queried object ID, `-1` when there is none.
+On a term archive (category, tag, custom taxonomy), the term ID (`get_queried_object_id()`). Elsewhere, `get_the_ID()`, the ID of WordPress' global `$post`, or else the `ID` of the queried object. `-1` when there is none.
+
+On a single post or page, that is the queried post. On a post archive or the blog page, the global `$post` is the first post listed, so `getCurrentId()` gives that post's ID: there, read `get_queried_object_id()` yourself.
+
+The filter [`fern:core:http:request:queried_object_id`](#hooks) receives the ID found (never `-1`).
 
 ```php
 $id = $request->getCurrentId();
@@ -290,7 +331,7 @@ $id = $request->getCurrentId();
 
 #### `getPostType(): string|null`
 
-Gets the current post type.
+Gets the current post type: on a single post or page, its post type; on a post type archive, the archived post type. `null` elsewhere (a term archive, the blog page, a search). Fern keeps the first answer for the rest of the request.
 
 ```php
 $postType = $request->getPostType();
@@ -299,7 +340,7 @@ $postType = $request->getPostType();
 
 #### `getTaxonomy(): string|null`
 
-Gets the current taxonomy (for term pages).
+Gets the taxonomy of the queried term on a term archive, `null` elsewhere.
 
 ```php
 $taxonomy = $request->getTaxonomy();
@@ -310,37 +351,39 @@ $taxonomy = $request->getTaxonomy();
 
 | Method | Description |
 |--------|-------------|
-| `isHome(): bool` | Home or front page |
-| `isFrontPage(): bool` | Front page specifically |
-| `isSingle(): bool` | Single post |
-| `isPage(): bool` | WordPress page |
-| `isArchive(): bool` | Any archive page |
-| `isTerm(): bool` | Taxonomy term page |
-| `isCategory(): bool` | Category archive |
-| `isTag(): bool` | Tag archive |
-| `isAuthor(): bool` | Author archive |
-| `isDate(): bool` | Date archive |
-| `isSearch(): bool` | Search results |
-| `is404(): bool` | 404 page |
-| `isAttachment(): bool` | Attachment page |
-| `isFeed(): bool` | RSS feed |
-| `isAdmin(): bool` | Admin area |
-| `isPagination(): bool` | Paginated page |
-| `isBlog(): bool` | Blog page |
-| `isPostTypeArchive(): bool` | Post type archive |
-| `isTax(): bool` | Custom taxonomy archive |
+| `isHome(): bool` | `is_home() \|\| is_front_page()`: the blog page or the front page |
+| `isBlog(): bool` | `is_home()`: the blog page |
+| `isPage(): bool` | `is_page()`: a WordPress page |
+| `isArchive(): bool` | A category, tag, author, date, custom taxonomy or post type archive, or the blog page. Not a search |
+| `isTerm(): bool` | The queried object is a term (category, tag, custom taxonomy) |
+| `isCategory(): bool` | `is_category()` |
+| `isTag(): bool` | `is_tag()` |
+| `isTax(): bool` | `is_tax()`: a custom taxonomy archive, not a category or tag |
+| `isAuthor(): bool` | `is_author()` |
+| `isDate(): bool` | `is_date()` |
+| `isPostTypeArchive(): bool` | `is_post_type_archive()` |
+| `isSearch(): bool` | `is_search()` |
+| `is404(): bool` | `is_404()` |
+| `isAttachment(): bool` | `is_attachment()` |
+| `isFeed(): bool` | `is_feed()` |
+| `isAdmin(): bool` | `is_admin()`: an admin screen, and also `admin-ajax.php` |
+| `isPagination(): bool` | `is_paged()`: page 2 and later of a list |
+
+There is no `isFrontPage()` or `isSingle()`: call WordPress' `is_front_page()` and `is_single()`.
 
 **Example:**
 ```php
-if ($request->isArchive()) {
-    $posts = Timber::get_posts([
-        'post_type' => $request->getPostType(),
-        'paged' => $request->getUrlParam('paged', 1),
-    ]);
-}
+public function handle(Request $request): Reply {
+    if ($request->isPostTypeArchive()) {
+        $query = new \WP_Query([
+            'post_type' => $request->getPostType(),
+            'paged' => max(1, (int) get_query_var('paged')),
+        ]);
 
-if ($request->is404()) {
-    return new Reply(404, Views::render('NotFound'));
+        return new Reply(200, Views::render('Archive', ['posts' => $query->posts]));
+    }
+
+    return new Reply(200, Views::render('Page', ['id' => $request->getId()]));
 }
 ```
 
@@ -348,7 +391,7 @@ if ($request->is404()) {
 
 #### `getAction(): Action`
 
-Gets the action of this request, parsed from its body on the first call.
+Gets the [`Action`](#action) of this request, built from its body on the first call.
 
 ```php
 $action = $request->getAction();
@@ -360,7 +403,7 @@ $email = $action->get('email');
 
 #### `getUrl(): string`
 
-Gets the full request URL.
+Gets the full URL: the home URL without its trailing slash, followed by the request URI.
 
 ```php
 $url = $request->getUrl();
@@ -369,7 +412,7 @@ $url = $request->getUrl();
 
 #### `getUri(): string`
 
-Gets the request URI path.
+Gets the request URI (`$_SERVER['REQUEST_URI']`), query string included.
 
 ```php
 $uri = $request->getUri();
@@ -378,7 +421,7 @@ $uri = $request->getUri();
 
 #### `getMethod(): string`
 
-Gets the HTTP method.
+Gets the HTTP method, upper case.
 
 ```php
 $method = $request->getMethod();
@@ -387,16 +430,25 @@ $method = $request->getMethod();
 
 #### `getContentType(): string`
 
-Gets the request content type.
+Gets the content type of the request (`$_SERVER['CONTENT_TYPE']`) with its parameters, `''` when none.
 
 ```php
 $contentType = $request->getContentType();
-// "application/json", "multipart/form-data", etc.
+// "application/json", "multipart/form-data; boundary=…", etc.
+```
+
+#### `get(string $key): mixed`
+
+Gets a `$_SERVER` value, `null` when it is not set.
+
+```php
+$ip = $request->get('REMOTE_ADDR');
+$https = $request->get('HTTPS');
 ```
 
 #### `getCode(): int`
 
-Gets the expected response code.
+Gets the status WordPress expects for this request: `404` when `is_404()`, else `200`. This is not the status of a `Reply` (read that with `Reply::getStatus()`).
 
 ```php
 $code = $request->getCode();
@@ -405,7 +457,7 @@ $code = $request->getCode();
 
 #### `getCountryFrom(): string|null`
 
-Attempts to determine country from Accept-Language header.
+Reads the region of the first language of the `Accept-Language` header: `fr-FR,fr;q=0.9` gives `"FR"`. `null` when the first language has no region in upper case (`fr`, `en-us`). This is the browser's language setting, not a location.
 
 ```php
 $country = $request->getCountryFrom();
@@ -414,86 +466,94 @@ $country = $request->getCountryFrom();
 
 #### `set404(): never`
 
-Answers the request with a 404 status, rendered in place by the `_404` controller. There is no redirect.
+Turns the request into a 404 and answers it in place, without a redirect: Fern empties the main query, marks it as a 404, sends a 404 status and no-cache headers, renders the `_404` controller (its reply goes out with status 404), then exits. Without a `_404` controller, the response is a 404 with an empty body.
 
 ```php
-if (!$postExists) {
+if (get_post_status($request->getId()) !== 'publish') {
     $request->set404();
 }
 ```
 
 #### `toArray(): array`
 
-Converts request to array (useful for debugging).
+Converts the request to an array, for debugging: `id`, `body`, `contentType`, `headers`, `code`, `method`, `requestedUri`, `userAgent`, `cookies`, `query`, the `is…` conditionals, `taxonomy` and `postType`. It reads the body.
 
 ```php
-$debug = $request->toArray();
-dd($debug);
+error_log(print_r($request->toArray(), true));
 ```
 
 ---
 
 ## Reply
 
-HTTP response wrapper with fluent interface for building responses.
+`Fern\Core\Services\HTTP\Reply` is the response. Its setters return the reply, so calls chain.
 
 ### Constructor
 
-```php
-new Reply(int $status = 200, mixed $body = '', ?string $contentType = null, array $headers = [])
-```
+#### `new Reply(int $status = 200, mixed $body = '', ?string $contentType = null, array $headers = [])`
 
-**Parameters:**
-| Name | Type | Required | Description |
-|------|------|----------|-------------|
-| `$status` | `int` | No | HTTP status code (default: 200) |
-| `$body` | `mixed` | No | Response body |
-| `$contentType` | `string|null` | No | Content-Type (auto-detected for arrays) |
-| `$headers` | `array` | No | Additional headers |
+| Name | Type | Default | Description |
+|------|------|---------|-------------|
+| `$status` | `int` | `200` | HTTP status code |
+| `$body` | `mixed` | `''` | Response body |
+| `$contentType` | `string\|null` | `null` | Content type. When `null`: `application/json` for an array body, `text/html` for anything else |
+| `$headers` | `array<string, mixed>` | `[]` | Headers, name => value |
+
+`send()` adds `; charset=` and the site charset (`blog_charset`) to the `Content-Type` header unless the type already has a charset.
 
 **Example:**
 ```php
 // HTML response
 $reply = new Reply(200, '<h1>Hello</h1>');
 
-// JSON response (auto-detected from array)
-$reply = new Reply(200, ['success' => true, 'data' => $data]);
+// JSON response (array body)
+$reply = new Reply(200, ['success' => true, 'items' => [1, 2, 3]]);
 
 // Custom content type
-$reply = new Reply(200, $xml, 'application/xml');
-
-// With status code
-$reply = new Reply(404, Views::render('NotFound'));
+$reply = new Reply(200, '<?xml version="1.0"?><feed/>', 'application/xml');
+$reply = new Reply(404, 'Not Found', 'text/plain');
 
 // With headers
-$reply = new Reply(200, $data, null, [
+$reply = new Reply(200, ['items' => []], null, [
     'Cache-Control' => 'max-age=3600',
 ]);
 ```
 
+A JSON reply (`application/json`, or a `+json` type such as `application/ld+json`) needs an array body: `send()` throws `Fern\Core\Errors\ReplyParsingError` for any other body, except `''`, which it sends as `[]`.
+
 ### Sending Responses
 
-#### `send(?mixed $data = null): never`
+#### `send(mixed $data = null): void`
 
-Sends the response and exits.
+Sends the reply and exits. It returns only for a [hijacked](#hijacking) reply, without sending anything.
+
+The router sends the reply that `handle()` or an action returns: call `send()` yourself only in code the router does not wrap, such as a hook callback that answers and stops.
 
 ```php
-$reply = new Reply(200, $data);
+$reply = new Reply(200, ['saved' => true]);
 $reply->send(); // Outputs and exits
 
-// Override body at send time
+// Replace the body at send time
 $reply->send(['updated' => true]);
 ```
 
-**Notes:**
-- This method exits the script
-- Triggers `fern:core:reply:has_been_sent` event before exiting
-- Then hands the reply to the client and closes the connection (`fastcgi_finish_request()` under PHP-FPM, `litespeed_finish_request()` under LiteSpeed): the visitor gets the page without waiting for the `shutdown` hooks (WooCommerce session save, object cache writes, logs), which still run after. What a `shutdown` hook prints is dropped, and a header it sends never leaves. See [`fern:core:reply:finish_request`](./wordpress.md#ferncorereplyfinish_request) to keep the connection open
-- Automatically handles chunked transfer encoding if trailers are set
+What `send()` does, in order:
+
+1. A non-null `$data` replaces the body.
+2. On an action request (the current request has `X-Fern-Action`), adds the header `X-FERN-ACTION-REPLY: 1`.
+3. Applies the filter `fern:core:reply:headers`, then sends the headers, the `Content-Type` and the status.
+4. Applies the filter `fern:core:reply:will_be_send` to the body, then encodes it as JSON or casts it to a string.
+5. On an action request, drops what earlier code printed into the output buffers (notices, stray `echo`), so the response holds only the body.
+6. Writes the body, in 4 KB chunks with the trailers after it when the reply has `Transfer-Encoding: chunked` (see [Trailers](#trailers)).
+7. Triggers the event `fern:core:reply:has_been_sent`.
+8. Hands the reply to the client and closes the connection (`fastcgi_finish_request()` under PHP-FPM, `litespeed_finish_request()` under LiteSpeed, with `ignore_user_abort(true)`). The visitor gets the page without waiting for the `shutdown` hooks (WooCommerce session save, object cache writes, logs), which still run after. What a `shutdown` hook prints is dropped, and a header or cookie it sets never leaves. The filter [`fern:core:reply:finish_request`](./wordpress.md#ferncorereplyfinish_request) can keep the connection open.
+9. Exits.
+
+The arguments of each hook are in [Hooks](#hooks).
 
 ### Status Code
 
-#### `code(int $code): self`
+#### `code(int $code): Reply`
 
 Sets the HTTP status code.
 
@@ -502,7 +562,7 @@ $reply->code(201); // Created
 $reply->code(404); // Not Found
 ```
 
-#### `status(int $code): self` / `statusCode(int $code): self`
+#### `status(int $code): Reply` / `statusCode(int $code): Reply`
 
 Aliases for `code()`.
 
@@ -513,7 +573,7 @@ $reply->statusCode(201);
 
 #### `getStatus(): int`
 
-Gets the status code.
+Gets the status code. `Reply` has no `getCode` method.
 
 ```php
 $status = $reply->getStatus();
@@ -521,9 +581,9 @@ $status = $reply->getStatus();
 
 ### Content Type
 
-#### `contentType(string $type): self`
+#### `contentType(string $type): Reply`
 
-Sets the Content-Type header.
+Sets the content type.
 
 ```php
 $reply->contentType('application/json');
@@ -531,7 +591,7 @@ $reply->contentType('text/plain');
 $reply->contentType('application/xml');
 ```
 
-#### `type(string $type): self`
+#### `type(string $type): Reply`
 
 Alias for `contentType()`.
 
@@ -553,18 +613,20 @@ Gets the response body.
 $body = $reply->getBody();
 ```
 
-#### `setBody(mixed $body): self`
+#### `setBody(mixed $body): Reply`
 
-Sets the response body.
+Sets the response body. It does not change the content type: an array body on a `text/html` reply goes out as an empty string.
 
 ```php
-$reply->setBody(['updated' => true]);
+$reply->setBody(['updated' => true])->contentType('application/json');
 $reply->setBody('<h1>New Content</h1>');
 ```
 
 ### Headers
 
-#### `setHeader(string $key, mixed $value): self`
+Reply header names are plain array keys: `Cache-Control` and `cache-control` are two entries. `send()` casts each value to a string (`true` becomes `1`).
+
+#### `setHeader(string $key, mixed $value): Reply`
 
 Sets a response header.
 
@@ -576,7 +638,7 @@ $reply->setHeader('X-Request-Id', uniqid());
 
 #### `getHeader(string $key): mixed`
 
-Gets a header value.
+Gets a header value, `null` when it is not set.
 
 ```php
 $cacheControl = $reply->getHeader('Cache-Control');
@@ -584,7 +646,7 @@ $cacheControl = $reply->getHeader('Cache-Control');
 
 #### `getHeaders(): array`
 
-Gets all headers.
+Gets all headers of the reply. Headers sent elsewhere with PHP's `header()` are not in it.
 
 ```php
 $headers = $reply->getHeaders();
@@ -592,7 +654,7 @@ $headers = $reply->getHeaders();
 
 #### `hasHeader(string $key): bool`
 
-Checks if a header exists.
+Checks if a header is set (`isset()`: a header set to `null` counts as absent).
 
 ```php
 if ($reply->hasHeader('Cache-Control')) {
@@ -600,15 +662,15 @@ if ($reply->hasHeader('Cache-Control')) {
 }
 ```
 
-#### `removeHeader(string $key): self`
+#### `removeHeader(string $key): Reply`
 
-Removes a header.
+Removes a header from the reply.
 
 ```php
-$reply->removeHeader('X-Powered-By');
+$reply->removeHeader('Cache-Control');
 ```
 
-#### `resetHeader(): self`
+#### `resetHeader(): Reply`
 
 Removes all headers.
 
@@ -618,14 +680,14 @@ $reply->resetHeader();
 
 ### Trailers
 
-HTTP trailers for chunked transfer encoding.
+A trailer is a header sent after the body, in a chunked response. When a reply has trailers, `send()` adds `Transfer-Encoding: chunked` and a `Trailer` header, writes the body in 4 KB chunks, then the trailers after the last chunk. Fern writes the chunk framing itself: check that your web server passes such a response through unchanged.
 
-#### `addTrailer(string $name, mixed $value): self`
+#### `addTrailer(string $headerName, mixed $value): Reply`
 
-Adds a trailer header.
+Adds a trailer.
 
 ```php
-$reply->addTrailer('X-Checksum', $checksum);
+$reply->addTrailer('X-Checksum', hash('sha256', (string) $reply->getBody()));
 ```
 
 #### `getTrailers(): array`
@@ -646,7 +708,7 @@ if ($reply->hasTrailer('X-Checksum')) {
 }
 ```
 
-#### `removeTrailer(string $name): self`
+#### `removeTrailer(string $headerName): Reply`
 
 Removes a trailer.
 
@@ -654,7 +716,7 @@ Removes a trailer.
 $reply->removeTrailer('X-Checksum');
 ```
 
-#### `resetTrailers(): self`
+#### `resetTrailers(): Reply`
 
 Removes all trailers.
 
@@ -664,37 +726,60 @@ $reply->resetTrailers();
 
 ### Redirects
 
-#### `redirect(string $to, int $code = 302): never`
+#### `redirect(string $to)`
 
-Redirects to a URL and exits. Like `send()`, it closes the connection before the `shutdown` hooks run, so the browser follows the redirection without waiting for them.
+Redirects to a URL and exits. The status is the reply's status when it is a 3xx, else `302`: to send a 301, create the reply with that status. `redirect()` sends the reply's headers, then calls `wp_safe_redirect()`, which sends a URL on a host WordPress does not allow (filter `allowed_redirect_hosts`) to `admin_url()` instead. Like `send()`, it closes the connection before the `shutdown` hooks run (filter `fern:core:reply:finish_request`). It skips the `fern:core:reply:headers` filter and the `fern:core:reply:has_been_sent` event. On a hijacked reply it returns without doing anything.
 
 ```php
-$reply->redirect('https://example.com');
-$reply->redirect('/login', 301); // Permanent redirect
-$reply->redirect(home_url('/dashboard'));
+public function handle(Request $request): Reply {
+    // 302 to the login page, back here after
+    if (!is_user_logged_in()) {
+        (new Reply())->redirect(wp_login_url($request->getUrl()));
+    }
+
+    // Permanent redirect: the reply status is used
+    if ($request->getId() === 12) {
+        (new Reply(301))->redirect(home_url('/new-page/'));
+    }
+
+    // Another host: allow it first
+    if ($request->hasUrlParam('pay')) {
+        Filters::on('allowed_redirect_hosts', fn (array $hosts): array => [...$hosts, 'pay.example.com']);
+        (new Reply(303))->redirect('https://pay.example.com/checkout');
+    }
+
+    return new Reply(200, Views::render('Account'));
+}
 ```
 
 ### Hijacking
 
-#### `hijack(): self`
+#### `hijack(): Reply`
 
-Prevents the reply from being sent automatically. Use for streaming or custom handling.
+Marks the reply as hijacked: `send()` and `redirect()` then return at once, without sending anything, closing the connection or running a hook. Use it when your code writes the response itself (a stream, a file download).
+
+The router expects a reply it can send. In a controller, write the response and end the request with `exit` in the same method: if `handle()` returns a hijacked reply, the router throws a `RouterException`.
 
 ```php
-$reply->hijack();
+public function handle(Request $request): Reply {
+    $reply = (new Reply())->hijack();
 
-// Manual streaming
-header('Content-Type: text/event-stream');
-while ($condition) {
-    echo "data: " . json_encode($data) . "\n\n";
-    flush();
-    sleep(1);
+    header('Content-Type: text/event-stream');
+    header('Cache-Control: no-cache');
+
+    foreach (['started', 'halfway', 'done'] as $step) {
+        echo 'data: ' . wp_json_encode(['step' => $step]) . "\n\n";
+        flush();
+        sleep(1);
+    }
+
+    exit;
 }
 ```
 
-#### `resetHijack(): self`
+#### `resetHijack(): Reply`
 
-Re-enables automatic sending.
+Removes the hijack mark: `send()` and `redirect()` work again.
 
 ```php
 $reply->resetHijack();
@@ -703,64 +788,98 @@ $reply->send();
 
 ### Serialization
 
+`#[CacheReply]` stores replies with `toArray()` and replays them with `fromArray()`.
+
 #### `toArray(): array`
 
-Converts the reply to an array (for caching).
+Converts the reply to an array: `content_type`, `body`, `headers`, `trailers`, `status`, `hijacked`, `__class`, `__timestamp`. A JSON reply keeps its array body (`[]` when the body is not an array); any other body becomes a string (a stream is read, an object with `__toString()` is cast).
 
 ```php
 $data = $reply->toArray();
 set_transient('cached_reply', $data, HOUR_IN_SECONDS);
 ```
 
-#### `fromArray(array $data): Reply`
+#### `Reply::fromArray(array $data): Reply`
 
-Creates a Reply from stored data.
+Creates a reply from an array made by `toArray()`, trailers and hijack mark included.
 
 ```php
 $data = get_transient('cached_reply');
-if ($data) {
-    $reply = Reply::fromArray($data);
-    $reply->send();
+if (is_array($data)) {
+    Reply::fromArray($data)->send();
 }
 ```
+
+#### `jsonSerialize(): array`
+
+Returns `toArray()`. `Reply` does not implement `JsonSerializable`, so `json_encode($reply)` does not call it: encode `$reply->toArray()`.
 
 ### Fluent Interface
 
 Chain methods for concise response building:
 
 ```php
-return (new Reply(200, $data))
-    ->code(201)
-    ->setHeader('X-Custom', 'value')
-    ->setHeader('Cache-Control', 'max-age=3600')
-    ->contentType('application/json');
+public function handle(Request $request): Reply {
+    return (new Reply(200, ['id' => $request->getId()]))
+        ->code(201)
+        ->setHeader('X-Custom', 'value')
+        ->setHeader('Cache-Control', 'max-age=3600')
+        ->contentType('application/json');
+}
 ```
 
 ---
 
 ## Action
 
-Handler for frontend action calls via `callAction()`.
+`Fern\Core\Services\Actions\Action` holds the name and arguments of an action call, the request `callAction()` of `@ferndev/core` sends: a POST to the URL of the current page, with the `X-Fern-Action` header and the body `{action, args}`.
+
+Fern builds it from the request body: the name is the body's `action` field when it is a string, the arguments its `args` field when it is an array. For a `multipart/form-data` body (`callAction()` with a `FormData`), the arguments are `args` plus every other field of the body except `action` and `args`. The nonce of `#[Nonce]` travels in the arguments, as `_nonce`.
 
 ### Getting the Action
 
-```php
-// In a controller action method
-#[Action]
-public function submitForm(Request $request): Reply {
-    $action = $request->getAction();
-    // ...
-}
+`Fern\Core\Services\Actions\Action` and the attribute `Fern\Core\Services\Actions\Attributes\Action` share their short name: a file that uses both imports one under another name.
 
-// Or directly: the action of the current request
-$action = Action::getCurrent();
+```php
+<?php
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Action;
+use Fern\Core\Services\Actions\Attributes\Action as ActionAttr;
+use Fern\Core\Services\Controller\Controller;
+use Fern\Core\Services\HTTP\Reply;
+use Fern\Core\Services\HTTP\Request;
+
+class ContactController extends Singleton implements Controller {
+    public static string $handle = 'contact';
+
+    public function handle(Request $request): Reply {
+        return new Reply(200, '<h1>Contact</h1>');
+    }
+
+    #[ActionAttr]
+    public function submitForm(Request $request): Reply {
+        // The action of this request
+        $action = $request->getAction();
+
+        // Or the action of the current request, from anywhere
+        $same = Action::getCurrent();
+
+        return new Reply(200, ['name' => $action->getName(), 'args' => $same->getRawArgs()]);
+    }
+}
 ```
+
+`Action::getCurrent()` returns `Request::getCurrent()->getAction()`. `new Action(Request $req)` builds the action of another request; you rarely need it.
 
 ### Methods
 
 #### `getName(): string|null`
 
-Gets the action name.
+Gets the action name, `null` when the body has no string `action` field.
 
 ```php
 $name = $action->getName();
@@ -769,17 +888,17 @@ $name = $action->getName();
 
 #### `isBadRequest(): bool`
 
-Checks if the action request is malformed.
+`true` when the body has no string `action` field. The router answers such a request with `400 Bad Request` before any action runs, so inside an action it is always `false`. It helps in code that reads the action outside the router.
 
 ```php
 if ($action->isBadRequest()) {
-    return new Reply(400, ['error' => 'Bad Request']);
+    return;
 }
 ```
 
-#### `get(string $key, mixed $default = null): mixed`
+#### `get(string $argument, mixed $default = null): mixed`
 
-Gets an action argument.
+Gets an argument, `$default` when it is absent or `null`.
 
 ```php
 $email = $action->get('email');
@@ -789,16 +908,16 @@ $options = $action->get('options', []);
 
 #### `getRawArgs(): array`
 
-Gets all action arguments.
+Gets all arguments, `_nonce` included.
 
 ```php
 $args = $action->getRawArgs();
-// ['email' => 'user@example.com', 'name' => 'John']
+// ['email' => 'user@example.com', 'name' => 'John', '_nonce' => '…']
 ```
 
 #### `has(string $key): bool`
 
-Checks if an argument exists.
+Checks if an argument is set (`isset()`: an argument sent as `null` counts as absent).
 
 ```php
 if ($action->has('email')) {
@@ -808,7 +927,7 @@ if ($action->has('email')) {
 
 #### `hasNot(string $key): bool`
 
-Checks if an argument does NOT exist.
+The opposite of `has()`.
 
 ```php
 if ($action->hasNot('optional_field')) {
@@ -816,24 +935,24 @@ if ($action->hasNot('optional_field')) {
 }
 ```
 
-#### `add(string $key, mixed $value): self`
+#### `add(string $argumentName, mixed $argumentValue): Action`
 
-Adds an argument (useful in middleware).
+Sets an argument.
 
 ```php
 $action->add('timestamp', time());
 $action->add('user_id', get_current_user_id());
 ```
 
-#### `update(string $key, mixed $value): self`
+#### `update(string $argumentName, mixed $argumentValue): Action`
 
-Updates an existing argument.
+Sets an argument: the same as `add()`.
 
 ```php
-$action->update('email', strtolower($action->get('email')));
+$action->update('email', strtolower((string) $action->get('email')));
 ```
 
-#### `remove(string $key): self`
+#### `remove(string $argumentName): Action`
 
 Removes an argument.
 
@@ -841,45 +960,64 @@ Removes an argument.
 $action->remove('sensitive_data');
 ```
 
-#### `merge(array $data): self`
+#### `merge(array $data): Action`
 
-Merges multiple arguments.
+Merges arguments: a key of `$data` replaces the argument of the same name.
 
 ```php
 $action->merge([
     'processed_at' => time(),
-    'ip_address' => $_SERVER['REMOTE_ADDR'],
+    'ip_address' => $_SERVER['REMOTE_ADDR'] ?? '',
 ]);
 ```
 
-#### `setName(string $name): self`
+#### `setName(string $name): Action`
 
-Sets the action name (rarely needed).
+Sets the action name. The router reads the name before it runs the action, so this does not change which method runs.
 
 ```php
 $action->setName('newActionName');
 ```
 
+The router applies two filters to actions, `fern:core:action:can_run` and `fern:core:action:light_main_query`: see [Action Filters](./wordpress.md#action-filters).
+
 ---
 
 ## File
 
-File upload handler with security validations.
+`Fern\Core\Services\HTTP\File` is one uploaded file. `upload()` validates it and moves it into the WordPress uploads folder.
 
 ### Getting Files
 
 #### `File::getAllFromCurrentRequest(): array`
 
-Gets all uploaded files from the current request.
+Gets the uploaded files of the current request as a list of `File`, from `$_FILES`. A field `avatar` gives one file of ID `avatar`; a field `photos[]` gives one file per upload, of IDs `photos_0`, `photos_1`… A field left empty is in the list too, with the error `UPLOAD_ERR_NO_FILE`.
+
+PHP fills `$_FILES` for a POST only. For a multipart PUT or PATCH, build the files from [`$request->getFiles()`](#getfiles-array) with the constructor.
 
 ```php
 use Fern\Core\Services\HTTP\File;
 
 $files = File::getAllFromCurrentRequest();
 foreach ($files as $file) {
-    if ($file->isFileExtensionAllowed()) {
+    if ($file->getError() === UPLOAD_ERR_OK && $file->isFileExtensionAllowed()) {
         $file->upload();
         $url = $file->getUrl();
+    }
+}
+```
+
+#### `new File(string $id, string $name, string $fullPath, string $type, string $tmp_name, int $error, int $size)`
+
+Builds a file from the values of one `$_FILES` entry. `upload()` accepts it only when `$tmp_name` is a file PHP received in an HTTP upload.
+
+```php
+use Fern\Core\Services\HTTP\File;
+
+foreach ($request->getFiles() ?? [] as $id => $data) {
+    if (is_string($data['name'] ?? null)) {
+        $file = new File((string) $id, $data['name'], '', $data['type'], $data['tmp_name'], $data['error'], $data['size']);
+        $file->upload('documents');
     }
 }
 ```
@@ -888,118 +1026,145 @@ foreach ($files as $file) {
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `$id` | `string` | Field ID from form |
-| `$name` | `string` | Original filename |
-| `$fileName` | `string` | Filename without extension |
-| `$fileExtension` | `string` | File extension |
-| `$type` | `string` | MIME type |
+| `$id` | `string` | Field name in the form (`photos_0` for the first file of `photos[]`) |
+| `$name` | `string` | Original file name, as the client sent it |
+| `$fileName` | `string` | File name without extension |
+| `$fileExtension` | `string` | File extension, `''` when none |
+| `$type` | `string` | MIME type the client declared (not checked: `upload()` checks the real type) |
 | `$tmp_name` | `string` | Temporary file path |
-| `$error` | `int` | Upload error code |
+| `$error` | `int` | PHP upload error code (`UPLOAD_ERR_OK` is `0`) |
 | `$size` | `int` | Size in bytes |
 
 ### Getters
 
 ```php
-$file->getId();           // "avatar"
-$file->getName();         // "photo.jpg"
-$file->getFileName();     // "photo"
+$file->getId();            // "avatar"
+$file->getName();          // "photo.jpg"
+$file->getFileName();      // "photo"
 $file->getFileExtension(); // "jpg"
-$file->getType();         // "image/jpeg"
-$file->getTmpName();      // "/tmp/phpXXXXXX"
-$file->getFullPath();     // Full path after upload
-$file->getUrl();          // URL after upload
-$file->getError();        // UPLOAD_ERR_OK (0)
-$file->getSize();         // 102400
+$file->getType();          // "image/jpeg", as declared by the client
+$file->getTmpName();       // "/tmp/phpXXXXXX"
+$file->getFullPath();      // Path of the stored file after upload(), '' before
+$file->getUrl();           // URL of the stored file after upload(), null before
+$file->getError();         // UPLOAD_ERR_OK (0)
+$file->getSize();          // 102400
 ```
+
+`setFullPath(string $fullPath): void` and `setUrl(string $url): void` set the last two; `upload()` calls them.
 
 ### Upload Methods
 
 #### `upload(?string $path = null): void`
 
-Uploads the file to WordPress uploads directory.
+Moves the file into the WordPress uploads folder: `$path` is a subfolder of it, or the default year/month folder when `null`. It throws `Fern\Core\Errors\FileHandlingError` when a check fails:
+
+1. The extension, in any case, is not in `getNotAllowedFileExtensions()`.
+2. The upload error code is `UPLOAD_ERR_OK`; else the message names the PHP error.
+3. The file came through an HTTP upload (`is_uploaded_file()`): a `File` built by hand around a file already on the server is refused (`File was not uploaded through HTTP.`). Multipart bodies sent with POST, PUT or PATCH pass. To copy a server file into the media folder, use WordPress' `wp_upload_bits()` or `media_handle_sideload()`.
+4. The real MIME type of the file (read with `finfo`, not the one the client declared) is in `FileConstants::ALLOWED_MIME_TYPES`, filtered by `fern:core:file:allowed_mime_types`.
+5. `$path` stays inside the uploads folder: Fern strips its leading `/`, and refuses `..` and any path that resolves outside.
+
+Then `wp_handle_upload()` stores the file, with its own type check (WordPress' `upload_mimes`, which the `core.upload_mimes` config extends) and a unique file name (`wp_unique_filename()`). After it, `getFullPath()` and `getUrl()` give the stored file. Fern deletes the temporary file whether the upload succeeds or fails. The file is not added to the Media Library: call `wp_insert_attachment()` for that.
+
+On the front end, where `wp_handle_upload()` is not loaded, Fern requires `wp-admin/includes/file.php`, `image.php` and `media.php` from `<root>/public/wp/`, and throws `FileHandlingError` when they are not there.
 
 ```php
 // Default upload directory
 $file->upload();
 
-// Custom subdirectory
+// Custom subdirectory, created when missing
 $file->upload('avatars/2024');
 $file->upload('documents');
 ```
 
-**Throws:** `FileHandlingError` on validation failure or upload error
-
-**Security Checks:**
-- File extension validation against blocklist
-- The file must come from an HTTP upload (`is_uploaded_file()`): a `File` built by hand around a file already on the server is refused. Multipart bodies sent with `PUT` or `PATCH` pass, PHP registers their files as uploads too
-- MIME type validation
-- WordPress upload permissions
-
 #### `isFileExtensionAllowed(): bool`
 
-Checks if the file extension is allowed.
+Checks the extension against `getNotAllowedFileExtensions()`, in any case. `upload()` runs this check too.
 
 ```php
-if (!$file->isFileExtensionAllowed()) {
-    return new Reply(400, ['error' => 'File type not allowed']);
+public function handle(Request $request): Reply {
+    foreach (File::getAllFromCurrentRequest() as $file) {
+        if (!$file->isFileExtensionAllowed()) {
+            return new Reply(400, ['error' => 'File type not allowed']);
+        }
+    }
+
+    return new Reply(200, ['ok' => true]);
 }
 ```
 
 #### `delete(): void`
 
-Deletes the file from the server.
+Deletes the stored file (`getFullPath()`) and the temporary file, when they exist.
 
 ```php
 $file->delete();
 ```
 
+#### `validateUploadDir(array $uploads): array` and `makeFilenameUnique(string $dir, string $name): string`
+
+Public because WordPress calls them during `upload()` (an `upload_dir` filter and the `unique_filename_callback`). Do not call them yourself.
+
 ### Static Methods
 
 #### `File::getNotAllowedFileExtensions(): array`
 
-Gets the list of blocked file extensions.
+Gets the blocked file extensions: `FileConstants::DISALLOWED_FILE_EXTENSIONS`, filtered by `fern:core:file:disallowed_upload_extensions`.
 
 ```php
 $blocked = File::getNotAllowedFileExtensions();
-// ['php', 'exe', 'sh', 'bat', ...]
+// ['exe', 'bat', 'cmd', ..., 'php', ..., 'html', 'svg', 'svgz']
 ```
 
-**Filter:** `fern:core:file:disallowed_upload_extensions`
+### FileConstants
+
+`Fern\Core\Services\HTTP\FileConstants` holds the two default lists:
+
+- `ALLOWED_MIME_TYPES`: images (JPEG, PNG, GIF, WebP, BMP, TIFF, AVIF), documents (PDF, Word, Excel, PowerPoint, plain text, CSV, RTF), archives (ZIP, RAR, 7z, tar, gzip), audio (MP3, WAV, MIDI, Ogg, M4A, AAC), video (MP4, MPEG, QuickTime, WebM, AVI, WMV, 3GP) and fonts (TTF, OTF, WOFF, WOFF2). No SVG.
+- `DISALLOWED_FILE_EXTENSIONS`: executables and scripts (`exe`, `bat`, `sh`, `js`, `py`, `jar`…), every PHP extension (`php`, `phtml`, `phar`, `php3` to `php8`…), server files (`htaccess`, `htpasswd`, `ini`), `sql`, HTML (`html`, `htm`, `xhtml`, `shtml`) and SVG (`svg`, `svgz`).
 
 ### Serialization
 
 #### `toArray(): array`
 
-Converts file to array.
+Converts the file to an array.
 
 ```php
 $data = $file->toArray();
-// ['id', 'name', 'type', 'size', 'url']
+// ['id' => 'avatar', 'name' => 'photo.jpg', 'type' => 'image/jpeg', 'size' => 102400, 'url' => null]
 ```
 
 ### Complete Upload Example
 
 ```php
+use Fern\Core\Errors\FileHandlingError;
+use Fern\Core\Services\Actions\Attributes\Action;
+use Fern\Core\Services\Actions\Attributes\Nonce;
+use Fern\Core\Services\HTTP\File;
+use Fern\Core\Services\HTTP\Reply;
+use Fern\Core\Services\HTTP\Request;
+
 #[Action]
+#[Nonce('upload_avatar')]
 public function uploadAvatar(Request $request): Reply {
     $files = File::getAllFromCurrentRequest();
 
-    if (empty($files)) {
+    if ($files === [] || $files[0]->getError() === UPLOAD_ERR_NO_FILE) {
         return new Reply(400, ['error' => 'No file uploaded']);
     }
 
     $file = $files[0];
 
-    if (!$file->isFileExtensionAllowed()) {
-        return new Reply(400, ['error' => 'Invalid file type']);
-    }
-
-    $allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!in_array($file->getType(), $allowedTypes)) {
+    if (!in_array(strtolower($file->getFileExtension()), ['jpg', 'jpeg', 'png', 'webp'], true)) {
         return new Reply(400, ['error' => 'Only images allowed']);
     }
 
+    if ($file->getSize() > 2 * MB_IN_BYTES) {
+        return new Reply(400, ['error' => 'File too large']);
+    }
+
     try {
+        // upload() checks the real MIME type and the extension again
         $file->upload('avatars/' . get_current_user_id());
 
         return new Reply(200, [
@@ -1007,11 +1172,44 @@ public function uploadAvatar(Request $request): Reply {
             'url' => $file->getUrl(),
         ]);
     } catch (FileHandlingError $e) {
-        return new Reply(500, [
-            'error' => 'Upload failed',
+        return new Reply(400, [
+            'error' => $e->getMessage(),
         ]);
     }
 }
+```
+
+---
+
+## Hooks
+
+The filters and the event these classes apply. `Filters::on()` and `Events::on()` count the parameters of your callback, so a callback that needs the `Reply` declares it. Examples are on the [WordPress Integration](./wordpress.md#fern-specific-hooks) page.
+
+| Hook | Type | Arguments | Return | Applied by |
+|------|------|-----------|--------|------------|
+| `fern:core:http:request:queried_object_id` | filter | `int $id` | `int` | `Request::getCurrentId()` and `getId()`, when they found an ID (never for `-1`) |
+| `fern:core:reply:headers` | filter | `Reply $reply` | `Reply`: the next callback receives what yours returns, so return `$reply`. Fern ignores the final value: change the reply in place | `Reply::send()`, before the headers go out. Not `redirect()` |
+| `fern:core:reply:will_be_send` | filter | `mixed $body`, `Reply $reply` | The body: an array for a JSON reply (encoded after), else a value cast to a string | `Reply::send()` |
+| `fern:core:reply:has_been_sent` | event | `Reply $reply` | none | `Reply::send()`, after the body is written, before the connection closes |
+| `fern:core:reply:finish_request` | filter | `bool $finish` (default `true`), `Reply $reply` | `bool`: `false` keeps the connection open until the `shutdown` hooks end | `Reply::send()` and `Reply::redirect()` |
+| `fern:core:file:disallowed_upload_extensions` | filter | `array $extensions` | `array` | `File::getNotAllowedFileExtensions()`, so `isFileExtensionAllowed()` and `upload()` |
+| `fern:core:file:allowed_mime_types` | filter | `array $types` | `array` | `File::upload()` |
+
+```php
+use Fern\Core\Services\HTTP\Reply;
+use Fern\Core\Wordpress\Filters;
+
+Filters::on('fern:core:reply:headers', function (Reply $reply): Reply {
+    $reply->setHeader('X-Frame-Options', 'SAMEORIGIN');
+
+    return $reply;
+});
+
+Filters::on('fern:core:file:allowed_mime_types', function (array $types): array {
+    $types[] = 'application/json';
+
+    return $types;
+});
 ```
 
 ---
@@ -1030,11 +1228,11 @@ public function submitContact(Request $request): Reply {
     $action = $request->getAction();
 
     // Validate required fields
-    $name = sanitize_text_field($action->get('name', ''));
-    $email = sanitize_email($action->get('email', ''));
-    $message = sanitize_textarea_field($action->get('message', ''));
+    $name = sanitize_text_field((string) $action->get('name', ''));
+    $email = sanitize_email((string) $action->get('email', ''));
+    $message = sanitize_textarea_field((string) $action->get('message', ''));
 
-    if (empty($name) || empty($email) || empty($message)) {
+    if ($name === '' || $email === '' || $message === '') {
         return new Reply(400, [
             'success' => false,
             'error' => 'All fields are required',
@@ -1061,14 +1259,14 @@ public function submitContact(Request $request): Reply {
 
 ```php
 public function handle(Request $request): Reply {
-    $data = $this->getData();
+    $data = ['title' => get_the_title($request->getId())];
 
-    // Return JSON for AJAX/API requests
-    if ($request->isAjax() || $request->hasHeader('Accept') === 'application/json') {
+    // JSON for a client that asks for it
+    if (str_contains((string) $request->getHeader('Accept'), 'application/json')) {
         return new Reply(200, $data);
     }
 
-    // Return HTML for normal requests
+    // HTML for a browser
     return new Reply(200, Views::render('Page', $data));
 }
 ```
@@ -1076,6 +1274,8 @@ public function handle(Request $request): Reply {
 ### File Upload with Multiple Files
 
 ```php
+use Fern\Core\Errors\FileHandlingError;
+
 #[Action]
 public function uploadImages(Request $request): Reply {
     $files = File::getAllFromCurrentRequest();
@@ -1106,6 +1306,8 @@ public function uploadImages(Request $request): Reply {
 ## See Also
 
 - [Core Classes](./core.md) - Fern, Config, Context, Singleton
-- [Controllers](./controllers.md) - Controller implementation
-- [Security Attributes](./attributes.md) - Nonce, RequireCapabilities, CacheReply
-- [Frontend Integration](./frontend.md) - callAction usage
+- [Controllers](./controllers.md) - Controller implementation, actions
+- [Security Attributes](./controllers.md#security-attributes) - Nonce, RequireCapabilities, CacheReply
+- [Frontend Integration](./frontend.md#callaction) - callAction usage
+- [WordPress Integration](./wordpress.md#fern-specific-hooks) - Fern hooks
+- [Testing your theme](./testing.md) - TestRequest, FernTest

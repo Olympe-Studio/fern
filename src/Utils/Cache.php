@@ -139,17 +139,18 @@ class Cache extends Singleton {
 
   /**
    * Memoizes a callback's result based on its dependencies.
-   * Similar to React's useMemo, it will only recompute the value if dependencies change.
+   * Returns a function to call: the first call runs the callback and stores its result, keyed by where the
+   * callback is written and by the dependencies; later calls with the same key return the stored result.
    *
    * @param callable     $callback     The callback function to memoize
    * @param array<mixed> $dependencies Array of values that determine if cache should be invalidated
    * @param int          $expiration   Cache expiration time in seconds
    * @param bool         $persist      Whether to persist the cache across requests
    *
-   * @return mixed The memoized result
+   * @return mixed A \Closure that returns the memoized result
    *
    * @throws InvalidArgumentException If dependencies are not serializable
-   * @throws RuntimeException         If callback execution fails
+   * @throws RuntimeException         If callback execution fails (when the returned closure is called)
    */
   public static function useMemo(
       callable $callback,

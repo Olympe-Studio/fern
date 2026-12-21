@@ -26,7 +26,7 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
-use App\Services\Controllers\ViewController;
+use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Controller\Controller;
@@ -34,7 +34,7 @@ use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
 
-class NewsletterController extends ViewController implements Controller {
+class NewsletterController extends Singleton implements Controller {
     public static string $handle = 'newsletter';
 
     public function handle(Request $request): Reply {
@@ -108,21 +108,14 @@ Fern's own test suite runs this example (`tests/Feature/TestingYourThemeTest.php
 
 ## Setup
 
-Fern does not install a test framework for you. In the theme's `composer.json`:
+Fern does not install a test framework for you. In the theme's folder:
 
-```json
-{
-    "require-dev": {
-        "pestphp/pest": "^4.0",
-        "brain/monkey": "^2.6"
-    },
-    "autoload-dev": {
-        "psr-4": { "Tests\\": "tests/" }
-    }
-}
+```bash
+composer config allow-plugins.pestphp/pest-plugin true
+composer require --dev pestphp/pest brain/monkey
 ```
 
-`phpunit.xml` points at a bootstrap file. There are two ways to run the tests.
+Load a bootstrap file before the tests: `require` it at the top of `tests/Pest.php`, or name it in the `bootstrap` attribute of `phpunit.xml`. There are two ways to run the tests.
 
 ### Without WordPress (Brain Monkey)
 
@@ -134,7 +127,7 @@ require __DIR__ . '/../vendor/autoload.php';
 
 // The theme's config, as fern-config.php sets it. FernTest::reset() keeps it.
 // A refused action is logged as a warning, as in production: the level keeps the logs quiet.
-Fern\Core\Config::getInstance()->setConfig([
+\Fern\Core\Config::getInstance()->setConfig([
     'root' => dirname(__DIR__),
     'core' => ['logger' => ['level' => 'error']],
 ]);
@@ -178,6 +171,8 @@ Then nothing needs stubbing: log a user in with `wp_set_current_user()`, make a 
 ## Calling an action
 
 ```php
+use App\Controllers\CartController;
+
 $reply = FernTest::callAction(CartController::class, TestRequest::action('applyCoupon', ['coupon' => 'SPRING'], $nonce));
 ```
 
@@ -199,6 +194,8 @@ Without a routes cache loaded before, the router finds the actions of the contro
 ## Rendering a page
 
 ```php
+use App\Controllers\ProductController;
+
 $views = FernTest::fakeViews();
 
 $reply = FernTest::render(ProductController::class, TestRequest::page('/products/fluid/', id: 42));

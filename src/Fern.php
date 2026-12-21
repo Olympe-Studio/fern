@@ -38,7 +38,9 @@ class Fern extends Singleton {
   }
 
   /**
-   * Checks if the current environment is development
+   * Whether the router, on `template_include`, left the current request to WordPress and its template (a request
+   * whose main query found nothing, a sitemap, XML-RPC...) instead of answering it with a controller. False before the
+   * router ran, and for the requests that never reach `template_include` (REST, admin-ajax).
    */
   public static function passed(): bool {
     return Router::passed();
