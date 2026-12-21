@@ -4,6 +4,9 @@
   "type": "library",
   "version": "2.0.6",
   "license": "MIT",
+  "require": {
+    "php": ">=8.2"
+  },
   "autoload": {
     "psr-4": {
       "Fern\\Core\\": "src/"
