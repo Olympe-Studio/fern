@@ -81,6 +81,13 @@ class Views {
   }
 
   /**
+   * Whether a view name is simple: letters, digits, `-` and `_`, in segments joined by `/`
+   */
+  public static function isSimpleName(string $name): bool {
+    return preg_match('#^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$#D', $name) === 1;
+  }
+
+  /**
    * Get the rendering engine
    *
    * @throws InvalidArgumentException

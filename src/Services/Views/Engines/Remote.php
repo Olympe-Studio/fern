@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Fern\Core\Services\Views\Engines;
 
 use Fern\Core\Services\Views\RenderingEngine;
+use Fern\Core\Services\Views\Views;
 use Fern\Core\Utils\JSON;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Filters;
@@ -67,6 +68,11 @@ class Remote implements RenderingEngine {
    * @throws InvalidArgumentException
    */
   public function render(string $template, array $data = []): string {
+    // The name becomes the path of the render URL: only a simple name may choose the route.
+    if (!Views::isSimpleName($template)) {
+      throw new InvalidArgumentException('Invalid template name. Use letters, digits, "-" and "_", in segments joined by "/".');
+    }
+
     $url = $this->url . '/' . $template;
 
     try {

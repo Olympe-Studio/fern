@@ -9,7 +9,7 @@ sig: `static render(str $template, arr $data=[], bool $doingBlock=false): str`
 desc: Render template with data
 params: template:str:req:template name|data:arr:opt:view data|doingBlock:bool:opt:block context
 ret: str:rendered HTML
-throws: InvalidArgumentException:if data not arr
+throws: InvalidArgumentException:if data not arr or engine refuses the name
 ex: `Views::render('Product',['title'=>$post->title()])`
 notes: Auto-merges Context, applies filters
 
@@ -52,6 +52,10 @@ sig: `boot(): void`
 # Template Resolution
 - `'HomePage'` -> `resources/src/pages/HomePage.astro`
 - `'Admin/Settings'` -> `resources/src/pages/Admin/Settings.astro`
+- Name format: `[A-Za-z0-9_-]` segments joined by `/`; check with `Views::isSimpleName($name)`
+- Remote engine: other names -> InvalidArgumentException
+- Vanilla engine: trailing `.php` ok; absolute name, `..`, or file resolved outside its folder -> InvalidArgumentException
+- Gutenberg block whose view name breaks the format: not rendered, warning logged
 
 # Context
 - Views auto-merge Context::get() into $data['ctx']

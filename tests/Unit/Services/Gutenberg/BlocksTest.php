@@ -5,6 +5,7 @@ use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Fern\Core\Config;
 use Fern\Core\Fern;
+use Fern\Core\Logger\Logger;
 use Fern\Core\Services\Gutenberg\Blocks;
 use Fern\Core\Services\Views\RenderingEngine;
 use Fern\Core\Services\Views\Views;
@@ -541,4 +542,49 @@ describe('renderBlock', function (): void {
 
     expect($output)->toBe('<rendered>');
   });
+
+  it('renders the simple view the block data names, under the name the view filter returns', function (): void {
+    $engine = Mockery::mock(RenderingEngine::class);
+    $engine->shouldReceive('render')->once()->with('theme/blocks/Hero-v2_b', Mockery::any())->andReturn('<hero>');
+    (new ReflectionProperty(Views::class, 'engine'))->setValue(null, $engine);
+
+    Filters\expectApplied('fern:gutenberg:render_block_view')->once()->with('Blocks/Hero-v2_b', Mockery::any())
+        ->andReturnUsing(fn (string $view): string => 'theme/' . lcfirst($view));
+
+    ob_start();
+    Blocks::renderBlock(['name' => 'acf/hero', 'data' => ['fields' => [], 'view' => 'blocks/Hero-v2_b']]);
+    $output = ob_get_clean();
+
+    expect($output)->toBe('<hero>');
+  });
+
+  it('renders nothing and logs a warning when the block data names a view that is not a simple name', function (string $view): void {
+    Functions\when('current_time')->justReturn('now');
+    $log = Logger::getLogFilePath();
+
+    if (is_file($log)) {
+      unlink($log);
+    }
+
+    $engine = Mockery::mock(RenderingEngine::class);
+    $engine->shouldNotReceive('render');
+    (new ReflectionProperty(Views::class, 'engine'))->setValue(null, $engine);
+
+    Filters\expectApplied('fern:gutenberg:render_block_override')->never();
+
+    ob_start();
+    Blocks::renderBlock(['name' => 'acf/hero', 'data' => ['fields' => [], 'view' => $view]]);
+    $output = ob_get_clean();
+
+    expect($output)->toBe('')
+        ->and(is_file($log) ? (string) file_get_contents($log) : '')->toContain('WARNING');
+
+    unlink($log);
+  })->with([
+    'parent folder' => '../../../../tmp/x',
+    'absolute path' => '/tmp/x',
+    'dot inside' => 'blocks/../Hero',
+    'query string' => 'Hero?debug=1',
+    'empty' => '',
+  ]);
 });

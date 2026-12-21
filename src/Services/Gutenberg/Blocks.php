@@ -483,6 +483,14 @@ final class Blocks extends Singleton {
     $nameAttrs = ['name' => $blockName] + $attrs;
     /** @var array<string, mixed> $nameAttrs */
     $defaultView = ucfirst(self::getBlockName($nameAttrs));
+
+    // Only a simple name may pick the view of a block.
+    if (!Views::isSimpleName($defaultView)) {
+      Logger::warning('Block not rendered: its view name is not a simple name', ['block' => $blockName, 'view' => $defaultView]);
+
+      return;
+    }
+
     $view = Types::getSafeString(Filters::apply('fern:gutenberg:render_block_view', $defaultView, $blockData));
 
     /** @var string|null $html */

@@ -134,9 +134,36 @@ describe('render success', function (): void {
 
     expect($engine->renderBlock('my-block', ['d' => 1]))->toBe('block-out');
   });
+
+  it('accepts nested names made of letters, digits, dashes and underscores', function (): void {
+    Functions\expect('wp_remote_post')->once()->with('https://render.example.com:3000/blocks/Hero-v2_b', Mockery::any())->andReturn([]);
+    Functions\when('wp_remote_retrieve_body')->justReturn('ok');
+
+    expect(makeRemote()->render('blocks/Hero-v2_b', []))->toBe('ok');
+  });
 });
 
 describe('render failure', function (): void {
+  it('refuses a template name that is not a simple name, without calling the server', function (string $template): void {
+    Functions\expect('wp_remote_post')->never();
+
+    $engine = makeRemote();
+
+    expect(fn (): string => $engine->render($template, []))
+        ->toThrow(InvalidArgumentException::class, 'Invalid template name')
+        ->and(fn (): string => $engine->renderBlock($template, []))
+        ->toThrow(InvalidArgumentException::class, 'Invalid template name');
+  })->with([
+    'parent folder' => 'blocks/../admin/Settings',
+    'leading slash' => '/home',
+    'query string' => 'home?preview=1',
+    'fragment' => 'home#top',
+    'full url' => 'http://other.example.com/home',
+    'encoded dot' => 'blocks/%2e%2e/home',
+    'trailing newline' => "home\n",
+    'empty' => '',
+  ]);
+
   it('throws when the payload cannot be JSON encoded', function (): void {
     $GLOBALS['__fern_force_json_encode_false'] = true;
 

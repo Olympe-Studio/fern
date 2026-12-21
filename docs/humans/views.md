@@ -44,7 +44,7 @@ Renders a template with the provided data.
 
 **Returns:** `string` - The rendered HTML
 
-**Throws:** `InvalidArgumentException` if data is not an array
+**Throws:** `InvalidArgumentException` if data is not an array, or if the engine refuses the template name (see Template Resolution)
 
 **Example:**
 ```php
@@ -80,6 +80,13 @@ Templates are resolved based on the rendering engine configuration. With the typ
 | `'HomePage'` | `resources/src/pages/HomePage.astro` |
 | `'Product'` | `resources/src/pages/Product.astro` |
 | `'Admin/Settings'` | `resources/src/pages/Admin/Settings.astro` |
+
+A template name is made of letters, digits, `-` and `_`, in segments joined by `/` (`'blocks/Hero'`). The engines refuse any other name with an `InvalidArgumentException`:
+
+- the Remote engine accepts only this format;
+- the Vanilla engine also accepts a trailing `.php`, but refuses an absolute name, a name containing `..`, and a file that resolves outside its templates folder (its blocks folder for `renderBlock()`).
+
+A Gutenberg block whose view name is not in this format is not rendered, and a warning is logged.
 
 ### Context Merging
 
