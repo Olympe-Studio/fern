@@ -53,7 +53,7 @@ function removeResolverRoot(string $root): void {
 /**
  * Writes a controller PHP file under App/Controllers and returns its class name.
  *
- * @param array<int, string> $methods Extra public action methods to declare.
+ * @param array<int, string> $methods Extra public action methods to declare, marked #[Action].
  */
 function writeControllerFile(
   string $root,
@@ -64,7 +64,7 @@ function writeControllerFile(
 ): string {
   $methodSource = '';
   foreach ($methods as $method) {
-    $methodSource .= "  public function {$method}(): int { return 1; }\n";
+    $methodSource .= "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function {$method}(): int { return 1; }\n";
   }
 
   $source = <<<PHP
@@ -556,6 +556,33 @@ describe('action lookups', function (): void {
       ->and($resolver->hasAction($class, 'addToCart'))->toBeTrue()
       ->and($resolver->hasAction($class, 'missing'))->toBeFalse();
   });
+
+  it('exposes only the public methods marked #[Action], from the controller, its parent and its traits', function (bool $isDev): void {
+    setResolverDev($isDev);
+    $root = $this->resolverRoot = makeResolverRoot();
+    $unique = 'Marked' . substr(md5(uniqid('', true)), 0, 8);
+    $mark = '#[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]';
+    mkdir($root . '/App/Actions');
+    mkdir($root . '/App/Base');
+    $trait = $root . '/App/Actions/' . $unique . 'Actions.php';
+    file_put_contents($trait, "<?php declare(strict_types=1);\nnamespace App\\Actions;\ntrait {$unique}Actions {\n  {$mark}\n  public function traitAction(): int { return 1; }\n  public function traitHelper(): int { return 1; }\n}\n");
+    $parent = $root . '/App/Base/' . $unique . 'Base.php';
+    file_put_contents($parent, "<?php declare(strict_types=1);\nnamespace App\\Base;\nabstract class {$unique}Base extends \\Fern\\Core\\Factory\\Singleton {\n  {$mark}\n  public function parentAction(): int { return 1; }\n  {$mark}\n  public function overridden(): int { return 1; }\n  public function parentHelper(): int { return 1; }\n}\n");
+    require_once $trait;
+    require_once $parent;
+    $own = "  use \\App\\Actions\\{$unique}Actions;\n  {$mark}\n  public function ownAction(): int { return 1; }\n  public function ownHelper(): int { return 1; }\n  public function overridden(): int { return 2; }\n  {$mark}\n  protected function hidden(): int { return 1; }\n  {$mark}\n  public static function statical(): int { return 1; }\n";
+    file_put_contents($root . '/App/Controllers/' . $unique . '.php', "<?php declare(strict_types=1);\nnamespace App\\Controllers;\nuse Fern\\Core\\Services\\Controller\\Controller;\nuse Fern\\Core\\Services\\HTTP\\Reply;\nuse Fern\\Core\\Services\\HTTP\\Request;\nclass {$unique} extends \\App\\Base\\{$unique}Base implements Controller {\n  public static string \$handle = 'marked';\n{$own}  public function handle(Request \$request): Reply { return new Reply(200, ''); }\n}\n");
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+
+    $resolver = makeResolver();
+    $class = 'App\\Controllers\\' . $unique;
+
+    expect($resolver->getControllerActions($class))->toBe(['ownAction', 'parentAction', 'traitAction'])
+      ->and($resolver->getControllerRegistry()[$class]['actions'])->toBe(['ownAction', 'parentAction', 'traitAction'])
+      ->and($resolver->hasAction($class, 'ownHelper'))->toBeFalse()
+      ->and($resolver->findControllerWithAction('overridden'))->toBeNull();
+  })->with(['production' => false, 'development' => true]);
 
   it('returns an empty action list for an unknown class', function (): void {
     $this->resolverRoot = makeResolverRoot();
@@ -1310,7 +1337,7 @@ describe('action attributes on the development scan', function (): void {
    * Writes a controller with one action carrying the given attribute line.
    */
   function writeAttributedController(string $root, string $prefix, string $attribute): string {
-    $action = "  {$attribute}\n  public function guarded(): int { return 1; }\n";
+    $action = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  {$attribute}\n  public function guarded(): int { return 1; }\n";
 
     return writeControllerFile($root, $prefix . substr(md5(uniqid('', true)), 0, 8), 'attributed', [], $action);
   }
@@ -1328,15 +1355,20 @@ describe('action attributes on the development scan', function (): void {
       ->toThrow(ControllerRegistration::class, 'use Fern\\Core\\Services\\Actions\\Attributes\\Nonce;');
   });
 
-  it('suggests the import of #[Action] written without its use line', function (): void {
+  it('throws in development when #[Action] names another class, which leaves the method out of the actions', function (string $attribute, string $named): void {
     setResolverDev(true);
     $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
-    writeAttributedController($this->resolverRoot, 'UnimportedAction', '#[Action]');
+    writeControllerFile($this->resolverRoot, 'Misnamed' . substr(md5(uniqid('', true)), 0, 8), 'misnamed', [], "  {$attribute}\n  public function save(): int { return 1; }\n");
 
     expect(fn (): ControllerResolver => makeResolver())
-      ->toThrow(ControllerRegistration::class, 'Import it: use Fern\\Core\\Services\\Actions\\Attributes\\Action;');
-  });
+      ->toThrow(ControllerRegistration::class, "::save() names {$named}")
+      ->and(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'use Fern\\Core\\Services\\Actions\\Attributes\\Action;');
+  })->with([
+    'no use line' => ['#[Action]', 'App\\Controllers\\Action'],
+    'the request class' => ['#[\\Fern\\Core\\Services\\Actions\\Action]', 'Fern\\Core\\Services\\Actions\\Action'],
+  ]);
 
   it('throws in development when #[RequireCapabilities] lists no capability', function (): void {
     setResolverDev(true);
@@ -1458,78 +1490,15 @@ describe('wiring diagnostics of the controllers folder', function (): void {
   });
 });
 
-describe('actions without #[Action] on the development scan', function (): void {
-  /**
-   * The warnings of the Logger that mention `$needle`, one per line.
-   *
-   * @return array<int, string>
-   */
-  function unmarkedActionWarnings(string $needle): array {
-    $path = \Fern\Core\Logger\Logger::getLogFilePath();
-    $log = is_file($path) ? (string) file_get_contents($path) : '';
-
-    return array_values(array_filter(explode(PHP_EOL, $log), fn (string $line): bool => str_contains($line, $needle) && str_contains($line, '#[Action]')));
-  }
-
-  /**
-   * Writes a trait of App\Actions with the given body, loads it and returns its path.
-   */
-  function writeActionsTrait(string $root, string $name, string $body): string {
-    @mkdir($root . '/App/Actions');
-    $path = $root . '/App/Actions/' . $name . '.php';
-    file_put_contents($path, "<?php declare(strict_types=1);\nnamespace App\\Actions;\ntrait {$name} {\n{$body}}\n");
-    require_once $path;
-
-    return $path;
-  }
-
-  beforeEach(function (): void {
+describe('cart actions of WooCartActions', function (): void {
+  it('exposes the cart actions of WooCartActions, which carry #[Action]', function (): void {
+    $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
-    Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
-  });
+    $class = writeControllerFile($this->resolverRoot, 'Shop' . substr(md5(uniqid('', true)), 0, 8), 'shop', [], "  use \\Fern\\Core\\Services\\Woo\\WooCartActions;\n");
 
-  it('warns in development once per method exposed without #[Action], naming it and where to add the attribute', function (): void {
-    setResolverDev(true);
-    $this->resolverRoot = makeResolverRoot();
-    $suffix = substr(md5(uniqid('', true)), 0, 8);
-    $trait = writeActionsTrait($this->resolverRoot, "Shared{$suffix}Actions", "  public function sharedAction(): int { return 1; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function markedShared(): int { return 1; }\n");
-    $use = "  use \\App\\Actions\\Shared{$suffix}Actions;\n";
-    $first = writeControllerFile($this->resolverRoot, "First{$suffix}", 'first', ['ownAction'], $use . "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function markedOwn(): int { return 1; }\n");
-    writeControllerFile($this->resolverRoot, "Second{$suffix}", 'second', [], $use);
-
-    $resolver = makeResolver();
-    $warnings = unmarkedActionWarnings($suffix);
-
-    expect($resolver->getControllerActions($first))->toBe(['markedOwn', 'markedShared', 'ownAction', 'sharedAction'])
-      ->and($warnings)->toHaveCount(2)
-      ->and(implode("\n", $warnings))
-      ->toContain("::sharedAction() ({$trait}:4)")
-      ->toContain("{$first}::ownAction() ({$this->resolverRoot}/App/Controllers/First{$suffix}.php:")
-      ->toContain('use Fern\\Core\\Services\\Actions\\Attributes\\Action;')
-      ->not->toContain('markedShared')
-      ->not->toContain('markedOwn');
-  });
-
-  it('says nothing about the cart actions of WooCartActions, which carry #[Action]', function (): void {
-    setResolverDev(true);
-    $this->resolverRoot = makeResolverRoot();
-    $suffix = substr(md5(uniqid('', true)), 0, 8);
-    writeControllerFile($this->resolverRoot, "Shop{$suffix}", 'shop', [], "  use \\Fern\\Core\\Services\\Woo\\WooCartActions;\n");
-
-    makeResolver();
-
-    expect(unmarkedActionWarnings('WooCartActions.php'))->toBe([]);
-  });
-
-  it('says nothing in production', function (): void {
-    setResolverDev(false);
-    $this->resolverRoot = makeResolverRoot();
-    $suffix = substr(md5(uniqid('', true)), 0, 8);
-    $class = writeControllerFile($this->resolverRoot, "Quiet{$suffix}", 'quiet', ['quietAction']);
-
-    $resolver = makeResolver();
-
-    expect(unmarkedActionWarnings($suffix))->toBe([])
-      ->and($resolver->hasAction($class, 'quietAction'))->toBeTrue();
+    expect(makeResolver()->getControllerActions($class))->toBe([
+      'addToCart', 'applyCoupon', 'batchAddToCart', 'clearCart', 'getCartContents', 'getEcommerceContent',
+      'getInitialState', 'removeCoupon', 'removeFromCart', 'updateCartItem', 'updateCartItemQuantity', 'validateCoupon',
+    ]);
   });
 });

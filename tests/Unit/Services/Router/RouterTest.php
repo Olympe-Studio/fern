@@ -216,7 +216,7 @@ function removeRouterRoot(string $root): void {
  * Writes a controller PHP file under App/Controllers and returns its class name.
  * The handle() method returns a hijacked Reply so send() is a no-op.
  *
- * @param array<int, string> $methods Extra public action methods to declare.
+ * @param array<int, string> $methods Extra public action methods to declare, marked #[Action].
  */
 function writeRouterController(
   string $root,
@@ -227,7 +227,7 @@ function writeRouterController(
 ): string {
   $methodSource = '';
   foreach ($methods as $method) {
-    $methodSource .= "  public function {$method}(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
+    $methodSource .= "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function {$method}(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
   }
 
   $source = <<<PHP
@@ -566,6 +566,7 @@ describe('context of an action', function (): void {
     writeRouterController($this->routerRoot, 'ContextlessView', 'gizmo', extra: <<<'PHP'
   public static bool $ran = false;
 
+  #[\Fern\Core\Services\Actions\Attributes\Action]
   public function doThing(Request $request): Reply {
     self::$ran = true;
 
@@ -1185,7 +1186,7 @@ describe('resolveAdminActions', function (): void {
 
   it('resolves the admin controller from the page url param and dispatches the action', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
     $class = writeRouterController($this->routerRoot, 'SettingsAdmin', 'fern-settings', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1215,7 +1216,7 @@ describe('resolveAdminActions', function (): void {
 
   it('infers the admin controller from the action name when no page param is present', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  public function ajaxOnlyAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function ajaxOnlyAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
     $class = writeRouterController($this->routerRoot, 'HeadlessAdmin', 'headless-admin', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1285,7 +1286,7 @@ describe('resolveAdminActions', function (): void {
 
   it('answers 404 to an anonymous admin action without resolving or running it', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     writeRouterController($this->routerRoot, 'AnonAdmin', 'fern-anon', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1312,7 +1313,7 @@ describe('resolveAdminActions', function (): void {
 
   it('answers 404 to an admin action when the user lacks the capability of the admin page', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M', 'capability' => 'manage_options']; }\n  public function purgeEverything(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M', 'capability' => 'manage_options']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function purgeEverything(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     writeRouterController($this->routerRoot, 'CapabilityAdmin', 'fern-capability', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1703,7 +1704,7 @@ describe('action error handling', function (): void {
 describe('cached actions', function (): void {
   it('never runs a cached action whose capability check fails', function (string $attributes): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  {$attributes}\n  public function cachedSecret(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  {$attributes}\n  public function cachedSecret(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     $class = writeRouterController($this->routerRoot, 'CachedSecret' . substr(md5($attributes), 0, 8), 'cachedsecret', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
@@ -1726,7 +1727,7 @@ describe('cached actions', function (): void {
 
   it('never runs a cached action that the can_run filter refuses', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedRefused(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedRefused(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     $class = writeRouterController($this->routerRoot, 'CachedRefusedCtrl', 'cachedrefused', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
@@ -1746,7 +1747,7 @@ describe('cached actions', function (): void {
 
   it('invokes a cached action with the request and the action', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedEcho(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { \$GLOBALS['fern_cached_echo'] = \$action->getName(); return (new Reply(200, 'echo'))->hijack(); }\n";
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedEcho(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { \$GLOBALS['fern_cached_echo'] = \$action->getName(); return (new Reply(200, 'echo'))->hijack(); }\n";
     $class = writeRouterController($this->routerRoot, 'CachedEchoCtrl', 'cachedecho', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
@@ -1794,8 +1795,8 @@ function dispatchRefusal(object $test, string $controller, string $name, string 
   ];
 }
 
-const REFUSAL_NONCE_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Nonce('save_settings')]\n  public function save(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
-const REFUSAL_CAPABILITY_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]\n  public function purge(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+const REFUSAL_NONCE_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Nonce('save_settings')]\n  public function save(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+const REFUSAL_CAPABILITY_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]\n  public function purge(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
 
 describe('action refusals in production', function (): void {
   it('answers 403 Forbidden, without the reason, when the nonce is refused', function (): void {
@@ -1813,10 +1814,17 @@ describe('action refusals in production', function (): void {
   });
 
   it('answers 403 Forbidden when an attribute of the action names a class that does not exist', function (): void {
-    $extra = "  #[\\App\\Controllers\\Nonce('save_settings')]\n  public function save(): void {}\n";
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\App\\Controllers\\Nonce('save_settings')]\n  public function save(): void {}\n";
 
     expect(dispatchRefusal($this, 'ProdUnimportedCtrl', 'save', $extra, false))
       ->toBe(['status' => 403, 'type' => 'text/plain', 'body' => 'Forbidden']);
+  });
+
+  it('answers 404 Not Found to a public method without #[Action], as to an unknown action, without running it', function (): void {
+    $extra = "  public function helper(): void { throw new \\LogicException('ran'); }\n";
+
+    expect(dispatchRefusal($this, 'ProdUnmarkedCtrl', 'helper', $extra, false))
+      ->toBe(['status' => 404, 'type' => 'text/plain', 'body' => 'Not Found']);
   });
 
   it('answers 404 Not Found, without the list of actions, to an unknown action', function (): void {
@@ -1837,6 +1845,24 @@ describe('action refusals in development', function (): void {
         'controller' => 'App\\Controllers\\DevUnknownCtrl',
         'actions' => ['save'],
       ]);
+  });
+
+  it('says a public method without #[Action] is not an action, and how to mark it', function (): void {
+    $extra = REFUSAL_NONCE_ACTION . "  public function helper(): void { throw new \\LogicException('ran'); }\n";
+
+    $reply = dispatchRefusal($this, 'DevUnmarkedCtrl', 'helper', $extra, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'missing_action_attribute',
+        'action' => 'helper',
+        'controller' => 'App\\Controllers\\DevUnmarkedCtrl',
+        'actions' => ['save'],
+      ])
+      ->and($reply['body']['message'])->toContain('App\\Controllers\\DevUnmarkedCtrl::helper()')
+      ->toContain('DevUnmarkedCtrl.php:')
+      ->toContain('#[Action]')
+      ->toContain('use Fern\\Core\\Services\\Actions\\Attributes\\Action;');
   });
 
   it('names the controller that owns an action called from another controller', function (): void {
@@ -1885,7 +1911,7 @@ describe('action refusals in development', function (): void {
   it('says the can_run filter refused the action', function (): void {
     Filters\expectApplied('fern:core:action:can_run')->andReturn(false);
 
-    $reply = dispatchRefusal($this, 'DevFilteredCtrl', 'plain', "  public function plain(): void {}\n", true);
+    $reply = dispatchRefusal($this, 'DevFilteredCtrl', 'plain', "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function plain(): void {}\n", true);
 
     expect($reply['status'])->toBe(404)
       ->and($reply['body']['code'])->toBe('refused_by_filter');

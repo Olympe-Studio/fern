@@ -18,7 +18,7 @@
 - Extend `ViewController implements Controller`
 - Static `$handle` = page ID | post type | taxonomy | `archive_*` | `_default` | `_404`
 - `handle(Request):Reply` - main handler
-- Public methods = actions; mark each `#[Action]` (required in 3.0, dev warns in 2.x)
+- Public methods marked `#[Action]` = actions
 
 ### Attributes
 - `#[Action]` - marks a public method as an action

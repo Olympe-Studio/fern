@@ -238,9 +238,7 @@ class NotFoundController extends ViewController implements Controller {
 
 ## Actions
 
-Actions are controller methods that can be called from the frontend using `callAction()`. Mark each one with `#[Action]`: it says, in the code, which public methods the browser may call.
-
-In Fern 2.x, any public, non-static method is still an action, with or without `#[Action]`. In development, each time Fern rescans the controllers (after a controller, a parent or a trait changes), it logs one warning per action without `#[Action]`, with its file and line: that is the list to mark before Fern 3.0, which only exposes the methods marked `#[Action]`. `wp fern:routes` prints the same warnings when `WP_ENV` is `development`. Nothing changes in production.
+Actions are controller methods that can be called from the frontend using `callAction()`. Only the public, non-static methods marked `#[Action]` are actions: the attribute says, in the code, which methods the browser may call. Any other public method is not callable, and calling it answers like an unknown action (see [When an Action Does Not Run](#when-an-action-does-not-run)).
 
 ### Defining Actions
 
@@ -289,14 +287,14 @@ class ContactController extends ViewController implements Controller {
 | Visibility | Is Action? | Description |
 |------------|------------|-------------|
 | `public` with `#[Action]` | Yes | Callable from frontend |
-| `public` without `#[Action]` | Yes in 2.x (development warns), no in 3.0 | Add `#[Action]` |
+| `public` without `#[Action]` | No | Not exposed |
 | `protected` | No | Not exposed |
 | `private` | No | Not exposed |
 | `public static` | No | Static methods not exposed |
 
 `handle()`, `init()`, `configure()` and methods starting with `_` are never actions.
 
-The attribute lives in `Fern\Core\Services\Actions\Attributes`, like `#[Nonce]`. The request's action object is `Fern\Core\Services\Actions\Action`, the same short name: in a file that imports both, import one under another name, or write `#[\Fern\Core\Services\Actions\Attributes\Action]`. Attributes are not inherited: a method that overrides an action carries `#[Action]` again. Methods of a trait or a parent class carry it where they are written, as the cart actions of `WooCartActions` do.
+The attribute lives in `Fern\Core\Services\Actions\Attributes`, like `#[Nonce]`. The request's action object is `Fern\Core\Services\Actions\Action`, the same short name: in a file that imports both, import one under another name, or write `#[\Fern\Core\Services\Actions\Attributes\Action]`. In development, an `#[Action]` without its `use` line, or one that names the request's class, makes the controller scan throw an error that names the method and the `use` line to add. Attributes are not inherited: a method that overrides an action carries `#[Action]` again. Methods of a trait or a parent class carry it where they are written, as the cart actions of `WooCartActions` do.
 
 ### Calling Actions from Frontend
 
@@ -319,7 +317,8 @@ if (error) {
 
 | Status | When | `code` (development) |
 |--------|------|----------------------|
-| `404` | No public method of that name on the controller of the page | `unknown_action` |
+| `404` | No action of that name on the controller of the page | `unknown_action` |
+| `404` | A public method of that name has no `#[Action]`, or its `#[Action]` names another class (missing `use` line) | `missing_action_attribute` |
 | `404` | The action belongs to another controller than the one of the page | `wrong_controller` |
 | `404` | The `fern:core:action:can_run` filter refused it | `refused_by_filter` |
 | `403` | `#[Nonce]`: nonce missing, invalid or expired | `invalid_nonce` |
@@ -834,8 +833,8 @@ private function getRelatedProducts(array $product): array {
 **Problem:** `callAction()` returns 404
 
 **Solutions:**
-1. In development, read `error.code` and `error.message`: they say whether the action is unknown, belongs to another controller, or was refused by the `can_run` filter
-2. Ensure method is `public` and non-static
+1. In development, read `error.code` and `error.message`: they say whether the action is unknown, lacks `#[Action]`, belongs to another controller, or was refused by the `can_run` filter
+2. Ensure method is `public`, non-static and marked `#[Action]` (with its `use` line)
 2. Check method name matches action name exactly
 3. Verify controller is registered and handles current page
 4. Check for typos in action name

@@ -7,6 +7,7 @@ namespace Fern\Core\Services\Controller;
 use Fern\Core\Errors\AttributeValidationException;
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Action as RequestAction;
 use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\CacheHandler;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
@@ -186,12 +187,48 @@ class AttributesManager extends Singleton {
   }
 
   /**
+   * Development check of a controller's public methods, at the controller scan: throws when an #[Action] names a class
+   * that does not exist (its `use` line is missing) or the request's Fern\Core\Services\Actions\Action, which leaves
+   * the method out of the actions.
+   *
+   * @param ReflectionClass<object> $controller The controller class
+   *
+   * @throws ControllerRegistration When a public method carries such an #[Action]
+   */
+  public static function assertActionMarks(ReflectionClass $controller): void {
+    foreach ($controller->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
+      $named = self::misnamedAction($method);
+
+      if ($named !== null) {
+        throw new ControllerRegistration("#[Action] on {$controller->getName()}::{$method->getName()}() names {$named}, not Fern's attribute: the method is not an action. Import it: use " . Action::class . '; or, in a file that imports another Action class, write #[\\' . Action::class . '].');
+      }
+    }
+  }
+
+  /**
+   * The class an #[Action] of the method names when it is not Fern's attribute and cannot be: a class that does not
+   * exist (a missing `use` line) or the request's Fern\Core\Services\Actions\Action. Null otherwise.
+   */
+  private static function misnamedAction(ReflectionMethod $method): ?string {
+    foreach ($method->getAttributes() as $attribute) {
+      $name = $attribute->getName();
+      $shortName = substr((string) strrchr('\\' . $name, '\\'), 1);
+
+      if (strcasecmp($shortName, 'Action') === 0 && (strcasecmp($name, RequestAction::class) === 0 || !self::exists($name))) {
+        return $name;
+      }
+    }
+
+    return null;
+  }
+
+  /**
    * How to fix an attribute name that resolves to no class.
    */
   private static function importHint(string $name): string {
     $shortName = substr((string) strrchr('\\' . $name, '\\'), 1);
 
-    foreach ([Action::class, Nonce::class, RequireCapabilities::class, CacheReply::class] as $coreAttribute) {
+    foreach ([Nonce::class, RequireCapabilities::class, CacheReply::class] as $coreAttribute) {
       if (str_ends_with($coreAttribute, '\\' . $shortName)) {
         return "Import it: use {$coreAttribute};";
       }

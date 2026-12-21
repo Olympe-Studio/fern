@@ -50,13 +50,13 @@ public function configure(): arr {
 ```
 
 # Actions
-desc: Public non-static methods are callable via callAction(); mark each with `#[Action]`
-notes: Private/protected/static not exposed. 2.x: a public method without `#[Action]` is still an action, and the dev controller scan logs one warning per such method (file:line). 3.0: only `#[Action]` methods are actions
+desc: Public non-static methods marked `#[Action]` are callable via callAction()
+notes: Public without `#[Action]`, private/protected/static not exposed (calling one = unknown action, 404)
 main query: POST + X-Fern-Action -> no_found_rows, update_post_meta_cache=false, update_post_term_cache=false (main query only). found_posts/max_num_pages = 0, Pagination sees 1 page; meta/terms load on first read. Opt out: `fern:core:action:light_main_query` -> false
 ctx: fern:core:ctx runs only if the action reads the ctx or renders a view
 
 # Action errors
-404: unknown_action (no such public method on the page's controller) | wrong_controller (owned by another controller, `owner` given) | refused_by_filter (`fern:core:action:can_run`)
+404: unknown_action (no such action on the page's controller) | missing_action_attribute (public method without `#[Action]`, or `#[Action]` naming another class: missing `use`, or the request class `Fern\Core\Services\Actions\Action`) | wrong_controller (owned by another controller, `owner` given) | refused_by_filter (`fern:core:action:can_run`)
 403: invalid_nonce (missing, invalid or expired) | missing_capability | unknown_attribute (attribute class not found) | attribute_refused (other handler)
 prod body: `Not Found` / `Forbidden` (text/plain), no detail
 dev body: JSON `{code, message, action, controller, actions[], owner?}`; callAction exposes `error.code`, `error.message`
@@ -66,7 +66,7 @@ log: attribute refusals logged as warning with the same message (nonce message n
 ## Action
 sig: `#[Action]` (`use Fern\Core\Services\Actions\Attributes\Action;`)
 desc: Marks a public method (of the controller, a parent or a trait) as an action callable from the browser. No handler, no cost per request
-notes: Name clash with the request class `Fern\Core\Services\Actions\Action`: in a file importing both, alias one or write `#[\Fern\Core\Services\Actions\Attributes\Action]`. An override must carry `#[Action]` again (attributes are not inherited). WooCartActions methods carry it
+notes: Name clash with the request class `Fern\Core\Services\Actions\Action`: in a file importing both, alias one or write `#[\Fern\Core\Services\Actions\Attributes\Action]`. Dev controller scan throws when `#[Action]` names a missing class (no `use`) or the request class. An override must carry `#[Action]` again (attributes are not inherited). WooCartActions methods carry it
 ex: `#[Action] public function submitContact(Request $req): Reply`
 
 notes: import each attribute (`use Fern\Core\Services\Actions\Attributes\Nonce;`…). Attribute class not found → action refused on every request; dev controller scan throws, naming the class and the `use` to add. Existing attributes without handler (`#[\Override]`, app markers) accepted. Nonce and RequireCapabilities handlers cannot be removed by the `fern:core:controller:attribute_handlers` filter

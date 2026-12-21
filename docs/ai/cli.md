@@ -59,7 +59,7 @@ Light (--light): minimal handle() only
 sig: `wp fern:routes`
 desc: Rescans App/Controllers (shows the code even if the routes cache is stale) and prints one line per controller: handle, type (view|admin|default|_404), class, actions (`-` if none); then `Warning:` lines
 warns (prod too): class in the folder not implementing Controller (abstract classes, traits skipped) | file whose class is not named after it (Fern skips the file) | handle declared by 2+ controllers of one type (only one gets requests) | no `_default` controller
-notes: dev logs the first three via Logger::warning on each rescan (after a controller file changes); in dev (command and logs) also one line per action without `#[Action]` (file:line), to mark before 3.0; missing static $handle or not extending Singleton -> error, nothing listed
+notes: dev logs the first three via Logger::warning on each rescan (after a controller file changes); missing static $handle or not extending Singleton -> error, nothing listed
 
 ## fern:cache:warm
 sig: `wp fern:cache:warm`

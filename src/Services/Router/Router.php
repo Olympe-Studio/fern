@@ -12,6 +12,7 @@ use Fern\Core\Errors\RouterException;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\CacheHandler;
 use Fern\Core\Services\Controller\AttributesManager;
 use Fern\Core\Services\Controller\Controller;
@@ -570,7 +571,8 @@ class Router extends Singleton {
 
   /**
    * Why an action does not run, for the development reply: the reason code, the message,
-   * the resolved controller and its actions, and the controller that owns the action when it is another one.
+   * the resolved controller and its actions, and the controller that owns the action when it is another one,
+   * or why a public method of the controller with that name is not an action.
    *
    * @return array<string, mixed>
    */
@@ -582,6 +584,15 @@ class Router extends Singleton {
       'controller' => $ctr,
       'actions' => $this->controllerResolver->getControllerActions($ctr),
     ];
+    $unmarked = $reason === 'unknown_action' && $name !== null && $name !== '' ? $this->missingActionAttribute($ctr, $name) : null;
+
+    if ($unmarked !== null) {
+      $body['code'] = 'missing_action_attribute';
+      $body['message'] = $unmarked;
+
+      return $body;
+    }
+
     $owner = $reason === 'unknown_action' && $name !== null && $name !== ''
       ? $this->controllerResolver->findControllerWithAction($name)
       : null;
@@ -593,6 +604,28 @@ class Router extends Singleton {
     }
 
     return $body;
+  }
+
+  /**
+   * Why a public method of the controller is not an action, for the development reply: it has no #[Action] (an
+   * #[Action] that names another class stops the development scan before). Null when the controller has no public
+   * instance method of that name.
+   *
+   * @param string $ctr  The resolved controller
+   * @param string $name The action name
+   */
+  private function missingActionAttribute(string $ctr, string $name): ?string {
+    if (!method_exists($ctr, $name)) {
+      return null;
+    }
+
+    $method = new ReflectionMethod($ctr, $name);
+
+    if (!$method->isPublic() || $method->isStatic()) {
+      return null;
+    }
+
+    return "{$ctr}::{$name}() ({$method->getFileName()}:{$method->getStartLine()}) is public but has no #[Action]: only the methods marked #[Action] can be called from the browser. Add #[Action] above it, with use " . Action::class . ';';
   }
 
   /**

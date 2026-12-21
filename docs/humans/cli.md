@@ -61,7 +61,7 @@ The command rescans `App/Controllers`, so it shows the code as it is, even when 
 - two controllers of the same type declare the same handle: only one of them gets the requests;
 - no controller has the `_default` handle.
 
-In development, Fern also logs the first three as warnings each time it rescans the controllers (after a controller file changes). With `WP_ENV` set to `development`, the command and these logs also list each action without `#[Action]` (one line per method, with its file and line): the actions to mark before Fern 3.0. A controller without a public static `$handle`, or one that does not extend `Singleton`, stops the command with an error.
+In development, Fern also logs the first three as warnings each time it rescans the controllers (after a controller file changes). A controller without a public static `$handle`, or one that does not extend `Singleton`, stops the command with an error.
 
 ### fern:cache:warm
 

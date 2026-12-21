@@ -147,7 +147,7 @@ describe('fern:routes', function (): void {
    * @param array<int, string> $actions
    */
   function writeRoutesController(string $root, string $className, string $handle, array $actions = []): string {
-    $methods = implode('', array_map(fn (string $action): string => "  public function {$action}(): int { return 1; }\n", $actions));
+    $methods = implode('', array_map(fn (string $action): string => "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function {$action}(): int { return 1; }\n", $actions));
     file_put_contents($root . "/App/Controllers/{$className}.php", <<<PHP
 <?php declare(strict_types=1);
 namespace App\\Controllers;
@@ -207,7 +207,7 @@ PHP);
   it('fails with the reason when a controller cannot be registered', function (): void {
     // A dev-only check of the scan: a broken class (no handle) would stay declared and break the next dev boot.
     (new ReflectionProperty(\Fern\Core\Fern::class, 'isDev'))->setValue(null, true);
-    file_put_contents($this->cliRoot . "/App/Controllers/RoutesUnimported{$this->suffix}.php", "<?php declare(strict_types=1);\nnamespace App\\Controllers;\nclass RoutesUnimported{$this->suffix} extends \\Fern\\Core\\Factory\\Singleton implements \\Fern\\Core\\Services\\Controller\\Controller {\n  public static string \$handle = 'unimported';\n  public function handle(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { return new \\Fern\\Core\\Services\\HTTP\\Reply(200, ''); }\n  #[Nonce('save')]\n  public function guarded(): int { return 1; }\n}\n");
+    file_put_contents($this->cliRoot . "/App/Controllers/RoutesUnimported{$this->suffix}.php", "<?php declare(strict_types=1);\nnamespace App\\Controllers;\nclass RoutesUnimported{$this->suffix} extends \\Fern\\Core\\Factory\\Singleton implements \\Fern\\Core\\Services\\Controller\\Controller {\n  public static string \$handle = 'unimported';\n  public function handle(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { return new \\Fern\\Core\\Services\\HTTP\\Reply(200, ''); }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[Nonce('save')]\n  public function guarded(): int { return 1; }\n}\n");
 
     (new FernRoutesCommand())->list();
 

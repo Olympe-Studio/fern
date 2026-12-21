@@ -358,12 +358,12 @@ class ControllerResolver extends Singleton {
     $type = $this->determineControllerType($reflection);
     $handle = Types::getSafeString($reflection->getProperty('handle')->getValue());
 
-    // Extract all public actions (methods without "_" prefix)
+    // Extract the actions: public methods marked #[Action]
     $actions = $this->extractControllerActions($reflection);
 
     if (Fern::isDev()) {
       AttributesManager::assertActionAttributes($reflection, $actions);
-      $this->noteActionsWithoutAttribute($reflection, $actions);
+      AttributesManager::assertActionMarks($reflection);
     }
 
     // Get file information
@@ -388,34 +388,8 @@ class ControllerResolver extends Singleton {
   }
 
   /**
-   * Notes the actions that do not carry #[Action] (development only): Fern 3 exposes only the methods marked with it.
-   * One note per method, where it is written: a trait or parent method that several controllers expose is noted once.
-   *
-   * @param ReflectionClass<object> $controller The controller class
-   * @param array<int, string>      $actions    Its action names
-   */
-  private function noteActionsWithoutAttribute(ReflectionClass $controller, array $actions): void {
-    foreach ($actions as $action) {
-      $method = $controller->getMethod($action);
-
-      if ($method->getAttributes(Action::class) !== []) {
-        continue;
-      }
-
-      $where = "({$method->getFileName()}:{$method->getStartLine()})";
-
-      foreach ($this->diagnostics as $diagnostic) {
-        if (str_contains($diagnostic, $where)) {
-          continue 2;
-        }
-      }
-
-      $this->diagnostics[] = "{$controller->getName()}::{$action}() {$where} is an action without #[Action]. Fern 3 will only expose the methods marked #[Action]: add it above the method, with use " . Action::class . ';';
-    }
-  }
-
-  /**
-   * Extract all public action methods from controller
+   * The actions of a controller: its public, non-static methods marked #[Action], its own and those of its parents
+   * and traits. Attributes are not inherited: a method that overrides an action carries #[Action] again.
    *
    * @param ReflectionClass<object> $reflection
    *
@@ -435,12 +409,13 @@ class ControllerResolver extends Singleton {
     foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
       $methodName = $method->getName();
 
-      // Skip reserved methods, magic methods, and methods starting with "_"
+      // Skip reserved methods, magic methods, methods starting with "_", and methods without #[Action]
       if (
         in_array($methodName, $reservedMethods, true) ||
         str_starts_with($methodName, '__') ||
         str_starts_with($methodName, '_') ||
-        $method->isStatic()
+        $method->isStatic() ||
+        $method->getAttributes(Action::class) === []
       ) {
         continue;
       }
@@ -457,12 +432,7 @@ class ControllerResolver extends Singleton {
         // @codeCoverageIgnoreEnd
       }
 
-      // Include all other public methods as potential actions
-      // This includes methods from:
-      // - The controller itself
-      // - Parent classes like ViewController
-      // - Traits like WooCartActions
-      // - Any other classes in the inheritance chain
+      // The controller's own methods, and those of its parents (like ViewController) and traits (like WooCartActions)
       $actions[] = $methodName;
     }
 
