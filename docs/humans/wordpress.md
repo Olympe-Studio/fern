@@ -613,6 +613,30 @@ Filters::on('manage_product_posts_columns', function(array $columns): array {
 
 ### REST API Integration
 
+Fern's `API` helper (`Fern\Core\Services\REST\API`, see `src/Services/REST/doc.md`) registers routes under
+`/wp-json/<namespace>/v<version>/`. Each route states who may call it in its third argument: a permission callback, or
+`API::public()` for a route open to everyone on purpose.
+
+```php
+// src/App/_api.php
+use Fern\Core\Services\HTTP\Reply;
+use Fern\Core\Services\HTTP\Request;
+use Fern\Core\Services\REST\API;
+
+API::config(['namespace' => 'shop']);
+
+// Anyone may read the catalog.
+API::get('/products', fn (Request $request): Reply => new Reply(200, ProductAPI::list()), API::public());
+
+// Only shop managers may change a price.
+API::put('/products/price', [ProductAPI::class, 'setPrice'], fn (WP_REST_Request $request): bool => current_user_can('manage_woocommerce'));
+```
+
+A route without a permission is refused: in development its declaration throws an exception that names the route, in
+production it answers 401 to every request (Fern 2 left it open to everyone).
+
+With `register_rest_route()` directly:
+
 ```php
 use Fern\Core\Wordpress\Events;
 

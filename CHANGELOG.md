@@ -33,6 +33,7 @@ Convention : chaque breaking change a son entrée sous « Breaking changes », a
   | bloc `disable` absent (tout coupé) | clé `enable` absente, ou `[]` |
 
   Un `fern-config.php` qui doit tourner sous Fern 2 et Fern 3 le temps de la mise à jour peut garder les deux clés ; retirez `disable` une fois en 3.0.
+- Une route REST déclarée avec `API::get()`, `post()`, `put()`, `delete()` ou `patch()` sans troisième argument n'est plus ouverte à tous : en développement, sa déclaration lève une `InvalidArgumentException` qui nomme la route ; en production, la route répond **401 `Unauthorized`** à chaque appel. Nouvelle méthode `API::public()` : la permission d'une route ouverte à tous, volontairement. Migration : pour chaque route sans troisième argument, décidez qui peut l'appeler. Ouverte à tous (lecture publique, formulaire public protégé autrement) : `API::get('/products', $callback, API::public())`. Réservée : passez une fonction de permission, par exemple `fn (WP_REST_Request $request): bool => current_user_can('edit_posts')`. Une route qui écrit (POST, PUT, PATCH, DELETE) ne devrait passer par `API::public()` que si elle se protège elle-même (nonce, captcha, clé).
 
 ### Sécurité
 

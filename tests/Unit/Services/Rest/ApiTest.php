@@ -2,6 +2,7 @@
 
 use Brain\Monkey\Actions;
 use Brain\Monkey\Functions;
+use Fern\Core\Fern;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\REST\API;
 
@@ -162,15 +163,58 @@ describe('route registration', function (): void {
   });
 });
 
-describe('permission callback', function (): void {
-  it('allows the request when no permission callback was provided', function (): void {
+describe('route without a permission', function (): void {
+  it('refuses to declare it in development, naming the route and the two fixes', function (string $verb, string $method): void {
+    (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, true);
+
+    expect(fn () => API::{$verb}('/contact', fn (): int => 1))
+      ->toThrow(
+        InvalidArgumentException::class,
+        "REST route {$method} contact has no permission: pass a permission callback as the third argument, or API::public() to open it to everyone on purpose.",
+      );
+  })->with([
+    'get' => ['get', 'GET'],
+    'post' => ['post', 'POST'],
+    'put' => ['put', 'PUT'],
+    'delete' => ['delete', 'DELETE'],
+    'patch' => ['patch', 'PATCH'],
+  ]);
+
+  it('answers 401 in production instead of letting the request in', function (): void {
     API::config(['useFernReply' => false]);
-    API::get('/open', fn (): int => 1);
+    API::post('/contact', fn (): int => 1);
+
+    $permission = fernRestPermissionCallback();
+    $result = $permission(new WP_REST_Request('POST', '/fern/v1/contact'));
+
+    expect($result)->toBeInstanceOf(WP_Error::class)
+      ->and($result->get_error_code())->toBe('rest_forbidden')
+      ->and($result->get_error_data())->toBe(['status' => 401]);
+  });
+});
+
+describe('public route', function (): void {
+  it('lets every request in when declared with API::public()', function (string $verb): void {
+    API::config(['useFernReply' => false]);
+    API::{$verb}('/open', fn (): int => 1, API::public());
+
+    $permission = fernRestPermissionCallback();
+
+    expect($permission(new WP_REST_Request()))->toBeTrue();
+  })->with(['get', 'post', 'put', 'delete', 'patch']);
+
+  it('can be declared in development', function (): void {
+    (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, true);
+    API::config(['useFernReply' => false]);
+    API::get('/open', fn (): int => 1, API::public());
 
     $permission = fernRestPermissionCallback();
 
     expect($permission(new WP_REST_Request()))->toBeTrue();
   });
+});
+
+describe('permission callback', function (): void {
 
   it('returns the result of the user permission callback when it allows access', function (): void {
     API::config(['useFernReply' => false]);
@@ -250,6 +294,24 @@ describe('fern reply termination (useFernReply on)', function (): void {
     $output = (string) ob_get_clean();
 
     expect($output)->toContain('Forbidden')->toContain('403');
+  });
+
+  it('emits a 401 fern reply for a route without a permission in production when useFernReply is on', function (): void {
+    API::config(['useFernReply' => true]);
+    API::post('/contact', fn (): int => 1);
+
+    $permission = fernRestPermissionCallback();
+
+    ob_start();
+
+    try {
+      $permission(new WP_REST_Request('POST', '/fern/v1/contact'));
+    } catch (RuntimeException) {
+      // Reply::send() reached the has_been_sent action, immediately before exit().
+    }
+    $output = (string) ob_get_clean();
+
+    expect($output)->toContain('Unauthorized')->toContain('401');
   });
 
   it('emits a 403 fern reply when the permission callback returns a WP_Error and useFernReply is on', function (): void {

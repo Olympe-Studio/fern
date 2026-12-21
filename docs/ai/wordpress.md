@@ -79,6 +79,13 @@ Events::on('init',fn()=>register_post_type('product',['public'=>true,'has_archiv
 Events::on('wp_enqueue_scripts',fn()=>wp_enqueue_style('main',get_template_directory_uri().'/style.css'));
 ```
 
+## REST
+`use Fern\Core\Services\REST\API;` get|post|put|delete|patch(str $path, callable $cb(Request):Reply, callable $permission). Permission required: callback(WP_REST_Request):bool|WP_Error, or `API::public()` for an open route. Missing: dev throws InvalidArgumentException at declaration, prod answers 401.
+```php
+API::get('/products',fn(Request $r)=>new Reply(200,ProductAPI::list()),API::public());
+API::put('/products/price',[ProductAPI::class,'setPrice'],fn(WP_REST_Request $r)=>current_user_can('manage_woocommerce'));
+```
+
 ## Admin
 ```php
 Events::on('admin_menu',fn()=>add_menu_page('Settings','Settings','manage_options','settings',[Page::class,'render']));

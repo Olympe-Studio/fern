@@ -50,6 +50,12 @@ if (!class_exists('WP_Error')) {
       return array_keys($this->errors);
     }
 
+    public function get_error_data(string|int $code = ''): mixed {
+      $code = $code === '' ? array_key_first($this->errors) : (string) $code;
+
+      return $code !== null ? ($this->error_data[$code] ?? null) : null;
+    }
+
     public function has_errors(): bool {
       return $this->errors !== [];
     }
