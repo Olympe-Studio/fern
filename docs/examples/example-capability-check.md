@@ -24,6 +24,7 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Services\Controllers\ViewController;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\AdminController;
@@ -81,6 +82,7 @@ class AdminUsersController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with creation result
      */
+    #[Action]
     #[Nonce('create_user')]
     #[RequireCapabilities(['create_users'])]
     public function createUser(Request $request): Reply {
@@ -130,6 +132,7 @@ class AdminUsersController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with update result
      */
+    #[Action]
     #[Nonce('update_user')]
     #[RequireCapabilities(['edit_users'])]
     public function updateUser(Request $request): Reply {
@@ -171,6 +174,7 @@ class AdminUsersController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with deletion result
      */
+    #[Action]
     #[Nonce('delete_user')]
     #[RequireCapabilities(['delete_users'])]
     public function deleteUser(Request $request): Reply {
@@ -213,6 +217,7 @@ class AdminUsersController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with promotion result
      */
+    #[Action]
     #[Nonce('promote_user')]
     #[RequireCapabilities(['promote_users', 'edit_users'])]
     public function promoteUser(Request $request): Reply {
@@ -461,6 +466,7 @@ export default function UserManager(props: UserManagerProps) {
 
 ```php
 // User MUST have ALL listed capabilities
+#[Action]
 #[RequireCapabilities(['edit_posts', 'publish_posts', 'upload_files'])]
 public function createPost(Request $request): Reply {
     // Only executes if user has all three capabilities
@@ -477,6 +483,7 @@ $role = get_role('editor');
 $role->add_cap('manage_products');
 
 // Use in attribute
+#[Action]
 #[RequireCapabilities(['manage_products'])]
 public function updateProduct(Request $request): Reply {
     // ...

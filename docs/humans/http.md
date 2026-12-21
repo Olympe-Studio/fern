@@ -738,6 +738,7 @@ Handler for frontend action calls via `callAction()`.
 
 ```php
 // In a controller action method
+#[Action]
 public function submitForm(Request $request): Reply {
     $action = $request->getAction();
     // ...
@@ -971,6 +972,7 @@ $data = $file->toArray();
 ### Complete Upload Example
 
 ```php
+#[Action]
 public function uploadAvatar(Request $request): Reply {
     $files = File::getAllFromCurrentRequest();
 
@@ -1011,8 +1013,10 @@ public function uploadAvatar(Request $request): Reply {
 ### Form Submission with Validation
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 
+#[Action]
 #[Nonce('contact_form')]
 public function submitContact(Request $request): Reply {
     $action = $request->getAction();
@@ -1064,6 +1068,7 @@ public function handle(Request $request): Reply {
 ### File Upload with Multiple Files
 
 ```php
+#[Action]
 public function uploadImages(Request $request): Reply {
     $files = File::getAllFromCurrentRequest();
     $uploaded = [];

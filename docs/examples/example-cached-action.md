@@ -24,6 +24,7 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Services\Controllers\ViewController;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
@@ -60,6 +61,7 @@ class DashboardController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with statistics
      */
+    #[Action]
     #[Nonce('get_stats')]
     #[RequireCapabilities(['read'])]
     #[CacheReply(ttl: 3600)]
@@ -80,6 +82,7 @@ class DashboardController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with user statistics
      */
+    #[Action]
     #[Nonce('get_user_stats')]
     #[RequireCapabilities(['read'])]
     #[CacheReply(ttl: 1800, varyBy: ['user_id'])]
@@ -394,6 +397,7 @@ export default function UserAnalytics(props: UserAnalyticsProps) {
 ### Basic Cache (Fixed TTL)
 
 ```php
+#[Action]
 #[CacheReply(ttl: 3600)] // Cache for 1 hour, one reply per logged-in user; a guest's call is not cached
 public function myAction(Request $request): Reply {
     // ...
@@ -405,6 +409,7 @@ public function myAction(Request $request): Reply {
 ```php
 // One reply for every guest (logged-in users keep one each).
 // Only when the reply is the same for every guest: no session, cookie, cart, currency or language in it.
+#[Action]
 #[CacheReply(ttl: 3600, sharedByGuests: true)]
 public function myPublicAction(Request $request): Reply {
     // ...
@@ -414,6 +419,7 @@ public function myPublicAction(Request $request): Reply {
 ### Cache with Custom Key
 
 ```php
+#[Action]
 #[CacheReply(ttl: 1800, key: 'my_custom_key')]
 public function myAction(Request $request): Reply {
     // Cache stored with specific key
@@ -424,6 +430,7 @@ public function myAction(Request $request): Reply {
 
 ```php
 // Cache varies by user_id and date parameters
+#[Action]
 #[CacheReply(ttl: 900, varyBy: ['user_id', 'date'])]
 public function getUserData(Request $request): Reply {
     $action = $request->getAction();

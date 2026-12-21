@@ -133,6 +133,7 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Services\Controllers\ViewController;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
@@ -178,6 +179,7 @@ class PostController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with like result
      */
+    #[Action]
     #[Nonce('like_post')]
     public function likePost(Request $request): Reply {
         $action = $request->getAction();
@@ -353,6 +355,7 @@ async function uploadAvatar(file: File, nonce: string) {
 ## Controller for File Upload
 
 ```php
+#[Action]
 #[Nonce('upload_avatar')]
 #[RequireCapabilities(['upload_files'])]
 public function uploadAvatar(Request $request): Reply {

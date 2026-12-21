@@ -7,6 +7,7 @@ namespace Fern\Core\Services\Controller;
 use Fern\Core\Errors\AttributeValidationException;
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\CacheHandler;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
 use Fern\Core\Services\Actions\Attributes\CapabilitiesHandler;
@@ -190,7 +191,7 @@ class AttributesManager extends Singleton {
   private static function importHint(string $name): string {
     $shortName = substr((string) strrchr('\\' . $name, '\\'), 1);
 
-    foreach ([Nonce::class, RequireCapabilities::class, CacheReply::class] as $coreAttribute) {
+    foreach ([Action::class, Nonce::class, RequireCapabilities::class, CacheReply::class] as $coreAttribute) {
       if (str_ends_with($coreAttribute, '\\' . $shortName)) {
         return "Import it: use {$coreAttribute};";
       }

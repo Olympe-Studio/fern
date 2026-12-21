@@ -61,7 +61,7 @@ The command rescans `App/Controllers`, so it shows the code as it is, even when 
 - two controllers of the same type declare the same handle: only one of them gets the requests;
 - no controller has the `_default` handle.
 
-In development, Fern also logs the first three as warnings each time it rescans the controllers (after a controller file changes). A controller without a public static `$handle`, or one that does not extend `Singleton`, stops the command with an error.
+In development, Fern also logs the first three as warnings each time it rescans the controllers (after a controller file changes). With `WP_ENV` set to `development`, the command and these logs also list each action without `#[Action]` (one line per method, with its file and line): the actions to mark before Fern 3.0. A controller without a public static `$handle`, or one that does not extend `Singleton`, stops the command with an error.
 
 ### fern:cache:warm
 
@@ -104,6 +104,7 @@ Creates: `src/App/Controllers/ProductController.php`
 namespace App\Controllers;
 
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
@@ -118,12 +119,14 @@ class ProductController extends Singleton implements Controller {
         return new Reply(200, Views::render('Product', []));
     }
 
+    #[Action]
     public function sayHelloWorld(Request $request): Reply {
         $action = $request->getAction();
         $greeting = Types::getSafeString($action->get('greeting'));
         return new Reply(200, ['message' => "Hello, {$greeting}!"]);
     }
 
+    #[Action]
     #[RequireCapabilities(['manage_options'])]
     public function optionsManagerOnlyAction(Request $request): Reply {
         return new Reply(200, 'Hello, Options Manager!');
@@ -244,6 +247,7 @@ Creates controller for product archive page.
 namespace App\Controllers;
 
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
@@ -259,6 +263,7 @@ class NameController extends Singleton implements Controller {
     }
 
     // Example action: answers JSON, never puts the visitor's input into HTML
+    #[Action]
     public function sayHelloWorld(Request $request): Reply {
         $action = $request->getAction();
         $greeting = Types::getSafeString($action->get('greeting'));
@@ -266,6 +271,7 @@ class NameController extends Singleton implements Controller {
     }
 
     // Example protected action
+    #[Action]
     #[RequireCapabilities(['manage_options'])]
     public function optionsManagerOnlyAction(Request $request): Reply {
         return new Reply(200, 'Hello, Options Manager!');

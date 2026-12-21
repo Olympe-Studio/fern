@@ -79,7 +79,7 @@ Request Flow:
 Handle requests and return responses. Match by page ID, post type, or taxonomy.
 
 ### Actions
-Public controller methods callable from frontend via `callAction()`.
+Public controller methods marked `#[Action]`, callable from frontend via `callAction()`.
 
 ### Views
 Render templates (Astro) with data from controllers.

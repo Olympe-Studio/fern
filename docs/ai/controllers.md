@@ -50,8 +50,8 @@ public function configure(): arr {
 ```
 
 # Actions
-desc: Public non-static methods are callable via callAction()
-notes: Private/protected/static not exposed
+desc: Public non-static methods are callable via callAction(); mark each with `#[Action]`
+notes: Private/protected/static not exposed. 2.x: a public method without `#[Action]` is still an action, and the dev controller scan logs one warning per such method (file:line). 3.0: only `#[Action]` methods are actions
 main query: POST + X-Fern-Action -> no_found_rows, update_post_meta_cache=false, update_post_term_cache=false (main query only). found_posts/max_num_pages = 0, Pagination sees 1 page; meta/terms load on first read. Opt out: `fern:core:action:light_main_query` -> false
 ctx: fern:core:ctx runs only if the action reads the ctx or renders a view
 
@@ -63,6 +63,12 @@ dev body: JSON `{code, message, action, controller, actions[], owner?}`; callAct
 log: attribute refusals logged as warning with the same message (nonce message names the nonce and `args._nonce`)
 
 # Attributes
+## Action
+sig: `#[Action]` (`use Fern\Core\Services\Actions\Attributes\Action;`)
+desc: Marks a public method (of the controller, a parent or a trait) as an action callable from the browser. No handler, no cost per request
+notes: Name clash with the request class `Fern\Core\Services\Actions\Action`: in a file importing both, alias one or write `#[\Fern\Core\Services\Actions\Attributes\Action]`. An override must carry `#[Action]` again (attributes are not inherited). WooCartActions methods carry it
+ex: `#[Action] public function submitContact(Request $req): Reply`
+
 notes: import each attribute (`use Fern\Core\Services\Actions\Attributes\Nonce;`…). Attribute class not found → action refused on every request; dev controller scan throws, naming the class and the `use` to add. Existing attributes without handler (`#[\Override]`, app markers) accepted. Nonce and RequireCapabilities handlers cannot be removed by the `fern:core:controller:attribute_handlers` filter
 
 ## Nonce
@@ -87,6 +93,7 @@ ex: `#[CacheReply(ttl:1800,varyBy:['user_id'])]`, `#[CacheReply(ttl:600,sharedBy
 
 # Combining
 ```php
+#[Action]
 #[Nonce('save')]
 #[RequireCapabilities(['edit_posts'])]
 #[CacheReply(ttl:600)]

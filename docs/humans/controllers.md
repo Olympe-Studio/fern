@@ -238,11 +238,14 @@ class NotFoundController extends ViewController implements Controller {
 
 ## Actions
 
-Actions are controller methods that can be called from the frontend using `callAction()`. Any public, non-static method is automatically available as an action.
+Actions are controller methods that can be called from the frontend using `callAction()`. Mark each one with `#[Action]`: it says, in the code, which public methods the browser may call.
+
+In Fern 2.x, any public, non-static method is still an action, with or without `#[Action]`. In development, each time Fern rescans the controllers (after a controller, a parent or a trait changes), it logs one warning per action without `#[Action]`, with its file and line: that is the list to mark before Fern 3.0, which only exposes the methods marked `#[Action]`. `wp fern:routes` prints the same warnings when `WP_ENV` is `development`. Nothing changes in production.
 
 ### Defining Actions
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 
 class ContactController extends ViewController implements Controller {
@@ -257,6 +260,7 @@ class ContactController extends ViewController implements Controller {
     }
 
     // This is an action - callable from frontend
+    #[Action]
     #[Nonce('contact_form')]
     public function submitContact(Request $request): Reply {
         $action = $request->getAction();
@@ -284,10 +288,15 @@ class ContactController extends ViewController implements Controller {
 
 | Visibility | Is Action? | Description |
 |------------|------------|-------------|
-| `public` | Yes | Callable from frontend |
+| `public` with `#[Action]` | Yes | Callable from frontend |
+| `public` without `#[Action]` | Yes in 2.x (development warns), no in 3.0 | Add `#[Action]` |
 | `protected` | No | Not exposed |
 | `private` | No | Not exposed |
 | `public static` | No | Static methods not exposed |
+
+`handle()`, `init()`, `configure()` and methods starting with `_` are never actions.
+
+The attribute lives in `Fern\Core\Services\Actions\Attributes`, like `#[Nonce]`. The request's action object is `Fern\Core\Services\Actions\Action`, the same short name: in a file that imports both, import one under another name, or write `#[\Fern\Core\Services\Actions\Attributes\Action]`. Attributes are not inherited: a method that overrides an action carries `#[Action]` again. Methods of a trait or a parent class carry it where they are written, as the cart actions of `WooCartActions` do.
 
 ### Calling Actions from Frontend
 
@@ -344,9 +353,11 @@ Share actions across multiple controllers using traits:
 
 ```php
 // src/App/Actions/FormActions.php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 
 trait FormActions {
+    #[Action]
     #[Nonce('newsletter')]
     public function subscribeNewsletter(Request $request): Reply {
         $action = $request->getAction();
@@ -396,6 +407,7 @@ declare(strict_types=1);
 namespace App\Controllers\Admin;
 
 use App\Services\Controllers\ViewController;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\AdminController;
@@ -431,6 +443,7 @@ class SettingsController extends ViewController implements Controller {
         ]));
     }
 
+    #[Action]
     #[Nonce('save_settings')]
     #[RequireCapabilities(['manage_options'])]
     public function saveSettings(Request $request): Reply {
@@ -495,8 +508,10 @@ Import each attribute with its `use` line. An action carrying an attribute whose
 Validates WordPress nonces automatically.
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 
+#[Action]
 #[Nonce('form_action')]
 public function submitForm(Request $request): Reply {
     // Nonce validated before this executes
@@ -521,15 +536,18 @@ await callAction('submitForm', args, nonce);
 Ensures users have required WordPress capabilities.
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 
 // Single capability
+#[Action]
 #[RequireCapabilities(['manage_options'])]
 public function adminAction(Request $request): Reply {
     // Only users with 'manage_options' can access
 }
 
 // Multiple capabilities (ALL required)
+#[Action]
 #[RequireCapabilities(['edit_posts', 'publish_posts'])]
 public function publishAction(Request $request): Reply {
     // Requires BOTH capabilities
@@ -556,9 +574,11 @@ List at least one capability: `#[RequireCapabilities([])]` refuses the action, a
 Caches action responses for improved performance.
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
 
 // Cache for 1 hour, one reply per logged-in user (guests: not cached)
+#[Action]
 #[CacheReply(ttl: 3600)]
 public function getStats(Request $request): Reply {
     // Expensive operation cached
@@ -566,18 +586,21 @@ public function getStats(Request $request): Reply {
 }
 
 // The same reply for every guest: one cached reply shared by all guests
+#[Action]
 #[CacheReply(ttl: 3600, sharedByGuests: true)]
 public function getOpeningHours(Request $request): Reply {
     return new Reply(200, $this->openingHours());
 }
 
 // Custom cache key
+#[Action]
 #[CacheReply(ttl: 1800, key: 'product_stats')]
 public function getProductStats(Request $request): Reply {
     return new Reply(200, $this->getStats());
 }
 
 // Vary cache by parameters
+#[Action]
 #[CacheReply(ttl: 3600, varyBy: ['user_id', 'category'])]
 public function getUserCategoryData(Request $request): Reply {
     $action = $request->getAction();
@@ -609,10 +632,12 @@ public function getUserCategoryData(Request $request): Reply {
 Stack multiple attributes for comprehensive security:
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 
+#[Action]
 #[Nonce('save_settings')]
 #[RequireCapabilities(['manage_options'])]
 #[CacheReply(ttl: 600)]
@@ -702,15 +727,19 @@ class EverythingController extends ViewController implements Controller {
 ### 2. Use Traits for Shared Actions
 
 ```php
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 
 trait CartActions {
+    #[Action]
     #[Nonce('cart')]
     public function addToCart(Request $request): Reply { }
 
+    #[Action]
     #[Nonce('cart')]
     public function removeFromCart(Request $request): Reply { }
 
+    #[Action]
     #[Nonce('cart')]
     public function updateQuantity(Request $request): Reply { }
 }
@@ -719,6 +748,7 @@ trait CartActions {
 ### 3. Always Validate and Sanitize Input
 
 ```php
+#[Action]
 public function processForm(Request $request): Reply {
     $action = $request->getAction();
 

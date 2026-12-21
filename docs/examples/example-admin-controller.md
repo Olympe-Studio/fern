@@ -23,6 +23,7 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Services\Controllers\ViewController;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\AdminController;
@@ -78,6 +79,7 @@ class SettingsController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with save result
      */
+    #[Action]
     #[Nonce('save_settings')]
     #[RequireCapabilities(['manage_options'])]
     public function saveSettings(Request $request): Reply {

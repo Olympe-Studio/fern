@@ -6,6 +6,7 @@ namespace Fern\Core\Services\Woo;
 
 use \WC_Cart;
 use Exception;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
@@ -58,6 +59,7 @@ trait WooCartActions {
   /**
    * Get the ecommerce content
    */
+  #[Action]
   public function getEcommerceContent(Request $_): Reply {
     return new Reply(200, [
       'success' => true,
@@ -68,6 +70,7 @@ trait WooCartActions {
   /**
    * Get initial cart and shop states
    */
+  #[Action]
   public function getInitialState(Request $_): Reply {
     try {
       $this->calculateCartTotals();
@@ -88,6 +91,7 @@ trait WooCartActions {
   /**
    * Clear the entire cart
    */
+  #[Action]
   public function clearCart(Request $_): Reply {
     try {
       $this->resetCart();
@@ -112,6 +116,7 @@ trait WooCartActions {
    * `message` and a stable `code`: invalid_quantity, variation_required, not_purchasable,
    * out_of_stock, insufficient_stock or add_failed.
    */
+  #[Action]
   public function addToCart(Request $request): Reply {
     $action = $request->getAction();
     $line = $this->cartLineArgs([
@@ -141,6 +146,7 @@ trait WooCartActions {
    * @param Request $request Contains array of items with product_id, quantity, variation_id, variation
    * @return Reply Response with success status and batch operation results
    */
+  #[Action]
   public function batchAddToCart(Request $request): Reply {
     $action = $request->getAction();
     $items = $action->get('items') ?? [];
@@ -186,6 +192,7 @@ trait WooCartActions {
    * A WooCommerce session may try 10 wrong codes per 10 minutes (filters `fern:woo:coupon_attempt_limit`, 0 turning
    * the limit off, and `fern:woo:coupon_attempt_window` in seconds); past that, it gets a 429 and the code is not tried.
    */
+  #[Action]
   public function applyCoupon(Request $request): Reply {
     $coupon = wc_format_coupon_code(Types::getSafeString($request->getAction()->get('coupon')));
     $cart = $this->getCart();
@@ -234,6 +241,7 @@ trait WooCartActions {
    *
    * Only available to editor+ users (used for share-cart links).
    */
+  #[Action]
   #[RequireCapabilities(['edit_others_posts'])]
   public function validateCoupon(Request $request): Reply {
     $action = $request->getAction();
@@ -278,6 +286,7 @@ trait WooCartActions {
   /**
    * Remove a coupon from the cart
    */
+  #[Action]
   public function removeCoupon(Request $request): Reply {
     $coupon = wc_format_coupon_code(Types::getSafeString($request->getAction()->get('coupon')));
     $cart = $this->getCart();
@@ -301,6 +310,7 @@ trait WooCartActions {
   /**
    * Remove an item from cart
    */
+  #[Action]
   public function removeFromCart(Request $request): Reply {
     $action = $request->getAction();
     $cartItemKey = $action->get('cart_item_key');
@@ -343,6 +353,7 @@ trait WooCartActions {
    * A new variation replaces the line in place, and WooCommerce refusing it keeps the old line.
    * A key no longer in the cart replies `item_not_found` with the cart as it is.
    */
+  #[Action]
   public function updateCartItem(Request $request): Reply {
     $action = $request->getAction();
     $cartItemKey = Types::getSafeString($action->get('cart_item_key'));
@@ -381,6 +392,7 @@ trait WooCartActions {
    * and at most one of a product sold individually. A refused quantity replies 400 with the reason
    * in `message` and leaves the line as it was.
    */
+  #[Action]
   public function updateCartItemQuantity(Request $request): Reply {
     $action = $request->getAction();
     $cartItemKey = Types::getSafeString($action->get('cart_item_key'));
@@ -511,6 +523,7 @@ trait WooCartActions {
   /**
    * Get current cart contents
    */
+  #[Action]
   public function getCartContents(Request $request): Reply {
     $this->calculateCartTotals();
 

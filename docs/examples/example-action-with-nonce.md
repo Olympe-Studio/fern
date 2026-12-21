@@ -24,6 +24,7 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Services\Controllers\ViewController;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
@@ -60,6 +61,7 @@ class ContactPageController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with submission result
      */
+    #[Action]
     #[Nonce('contact_form')]
     public function submitContact(Request $request): Reply {
         $action = $request->getAction();

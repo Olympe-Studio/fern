@@ -191,6 +191,22 @@ describe('create happy path', function (): void {
       ->and($reply->getBody())->toBe(['message' => 'Hello, <img src=x onerror=alert(1)>!']);
   });
 
+  it('marks every example action #[Action], with its use line', function (): void {
+    $this->cliRoot = makeCliRoot();
+    (new FernControllerCommand())->create(['Marked', 'marked'], ['subdir' => 'GeneratedMarked']);
+    require $this->cliRoot . '/App/Controllers/GeneratedMarked/MarkedController.php';
+
+    $actions = [];
+
+    foreach ((new ReflectionClass(\App\Controllers\GeneratedMarked\MarkedController::class))->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
+      if ($method->getDeclaringClass()->getName() === \App\Controllers\GeneratedMarked\MarkedController::class && $method->getName() !== 'handle') {
+        $actions[$method->getName()] = $method->getAttributes(\Fern\Core\Services\Actions\Attributes\Action::class) !== [];
+      }
+    }
+
+    expect($actions)->toBe(['sayHelloWorld' => true, 'optionsManagerOnlyAction' => true]);
+  });
+
   it('strips a Controller suffix from the supplied name via cleanControllerName', function (): void {
     $this->cliRoot = makeCliRoot();
     $command = new FernControllerCommand();

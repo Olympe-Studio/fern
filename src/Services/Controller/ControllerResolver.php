@@ -7,6 +7,7 @@ namespace Fern\Core\Services\Controller;
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Logger\Logger;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\GeneratedFiles;
 use Fern\Core\Utils\Types;
@@ -362,6 +363,7 @@ class ControllerResolver extends Singleton {
 
     if (Fern::isDev()) {
       AttributesManager::assertActionAttributes($reflection, $actions);
+      $this->noteActionsWithoutAttribute($reflection, $actions);
     }
 
     // Get file information
@@ -383,6 +385,33 @@ class ControllerResolver extends Singleton {
     ];
 
     $this->register($type, $handle, $className);
+  }
+
+  /**
+   * Notes the actions that do not carry #[Action] (development only): Fern 3 exposes only the methods marked with it.
+   * One note per method, where it is written: a trait or parent method that several controllers expose is noted once.
+   *
+   * @param ReflectionClass<object> $controller The controller class
+   * @param array<int, string>      $actions    Its action names
+   */
+  private function noteActionsWithoutAttribute(ReflectionClass $controller, array $actions): void {
+    foreach ($actions as $action) {
+      $method = $controller->getMethod($action);
+
+      if ($method->getAttributes(Action::class) !== []) {
+        continue;
+      }
+
+      $where = "({$method->getFileName()}:{$method->getStartLine()})";
+
+      foreach ($this->diagnostics as $diagnostic) {
+        if (str_contains($diagnostic, $where)) {
+          continue 2;
+        }
+      }
+
+      $this->diagnostics[] = "{$controller->getName()}::{$action}() {$where} is an action without #[Action]. Fern 3 will only expose the methods marked #[Action]: add it above the method, with use " . Action::class . ';';
+    }
   }
 
   /**

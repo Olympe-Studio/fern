@@ -18,9 +18,10 @@
 - Extend `ViewController implements Controller`
 - Static `$handle` = page ID | post type | taxonomy | `archive_*` | `_default` | `_404`
 - `handle(Request):Reply` - main handler
-- Public methods = actions
+- Public methods = actions; mark each `#[Action]` (required in 3.0, dev warns in 2.x)
 
 ### Attributes
+- `#[Action]` - marks a public method as an action
 - `#[Nonce('name')]` - validate nonce
 - `#[RequireCapabilities(['cap'])]` - check caps
 - `#[CacheReply(ttl:3600)]` - cache response (per logged-in user; guests need `varyBy` or `sharedByGuests:true`)

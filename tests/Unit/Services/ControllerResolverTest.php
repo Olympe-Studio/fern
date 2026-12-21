@@ -1328,6 +1328,16 @@ describe('action attributes on the development scan', function (): void {
       ->toThrow(ControllerRegistration::class, 'use Fern\\Core\\Services\\Actions\\Attributes\\Nonce;');
   });
 
+  it('suggests the import of #[Action] written without its use line', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    writeAttributedController($this->resolverRoot, 'UnimportedAction', '#[Action]');
+
+    expect(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'Import it: use Fern\\Core\\Services\\Actions\\Attributes\\Action;');
+  });
+
   it('throws in development when #[RequireCapabilities] lists no capability', function (): void {
     setResolverDev(true);
     $this->resolverRoot = makeResolverRoot();
@@ -1445,5 +1455,81 @@ describe('wiring diagnostics of the controllers folder', function (): void {
     makeResolver();
 
     expect(resolverLog())->not->toContain($class);
+  });
+});
+
+describe('actions without #[Action] on the development scan', function (): void {
+  /**
+   * The warnings of the Logger that mention `$needle`, one per line.
+   *
+   * @return array<int, string>
+   */
+  function unmarkedActionWarnings(string $needle): array {
+    $path = \Fern\Core\Logger\Logger::getLogFilePath();
+    $log = is_file($path) ? (string) file_get_contents($path) : '';
+
+    return array_values(array_filter(explode(PHP_EOL, $log), fn (string $line): bool => str_contains($line, $needle) && str_contains($line, '#[Action]')));
+  }
+
+  /**
+   * Writes a trait of App\Actions with the given body, loads it and returns its path.
+   */
+  function writeActionsTrait(string $root, string $name, string $body): string {
+    @mkdir($root . '/App/Actions');
+    $path = $root . '/App/Actions/' . $name . '.php';
+    file_put_contents($path, "<?php declare(strict_types=1);\nnamespace App\\Actions;\ntrait {$name} {\n{$body}}\n");
+    require_once $path;
+
+    return $path;
+  }
+
+  beforeEach(function (): void {
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
+  });
+
+  it('warns in development once per method exposed without #[Action], naming it and where to add the attribute', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    $trait = writeActionsTrait($this->resolverRoot, "Shared{$suffix}Actions", "  public function sharedAction(): int { return 1; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function markedShared(): int { return 1; }\n");
+    $use = "  use \\App\\Actions\\Shared{$suffix}Actions;\n";
+    $first = writeControllerFile($this->resolverRoot, "First{$suffix}", 'first', ['ownAction'], $use . "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function markedOwn(): int { return 1; }\n");
+    writeControllerFile($this->resolverRoot, "Second{$suffix}", 'second', [], $use);
+
+    $resolver = makeResolver();
+    $warnings = unmarkedActionWarnings($suffix);
+
+    expect($resolver->getControllerActions($first))->toBe(['markedOwn', 'markedShared', 'ownAction', 'sharedAction'])
+      ->and($warnings)->toHaveCount(2)
+      ->and(implode("\n", $warnings))
+      ->toContain("::sharedAction() ({$trait}:4)")
+      ->toContain("{$first}::ownAction() ({$this->resolverRoot}/App/Controllers/First{$suffix}.php:")
+      ->toContain('use Fern\\Core\\Services\\Actions\\Attributes\\Action;')
+      ->not->toContain('markedShared')
+      ->not->toContain('markedOwn');
+  });
+
+  it('says nothing about the cart actions of WooCartActions, which carry #[Action]', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    writeControllerFile($this->resolverRoot, "Shop{$suffix}", 'shop', [], "  use \\Fern\\Core\\Services\\Woo\\WooCartActions;\n");
+
+    makeResolver();
+
+    expect(unmarkedActionWarnings('WooCartActions.php'))->toBe([]);
+  });
+
+  it('says nothing in production', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    $class = writeControllerFile($this->resolverRoot, "Quiet{$suffix}", 'quiet', ['quietAction']);
+
+    $resolver = makeResolver();
+
+    expect(unmarkedActionWarnings($suffix))->toBe([])
+      ->and($resolver->hasAction($class, 'quietAction'))->toBeTrue();
   });
 });
