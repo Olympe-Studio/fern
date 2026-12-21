@@ -4,22 +4,30 @@ use Brain\Monkey\Actions;
 use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Fern\Core\Config;
+use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
 use Fern\Core\Services\Gutenberg\Blocks;
 use Fern\Core\Services\Views\RenderingEngine;
 use Fern\Core\Services\Views\Views;
+use Tests\Fixtures\FakeWpCacheStorage;
 
 /**
  * Stream wrapper whose files "exist" (url_stat succeeds) but cannot be opened,
- * so file_get_contents returns false. Used to drive the read-failure branches.
+ * so file_get_contents returns false. Used to drive the read-failure branches
+ * and to count the attempts to open a file.
  */
 if (!class_exists('FernFailingStreamWrapper')) {
   class FernFailingStreamWrapper {
     /** @var resource|null */
     public $context;
 
+    /** @var int How many times a file was opened */
+    public static int $opens = 0;
+
     public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool {
+      self::$opens++;
+
       return false;
     }
 
@@ -31,6 +39,61 @@ if (!class_exists('FernFailingStreamWrapper')) {
         'dev' => 0, 'ino' => 0, 'mode' => 0100644, 'nlink' => 0, 'uid' => 0,
         'gid' => 0, 'rdev' => 0, 'size' => 0, 'atime' => 0, 'mtime' => 0,
         'ctime' => 0, 'blksize' => -1, 'blocks' => -1,
+      ];
+    }
+  }
+}
+
+/**
+ * Stream wrapper serving one build manifest, $content modified at $mtime, and counting the times it is opened.
+ */
+if (!class_exists('FernManifestStreamWrapper')) {
+  class FernManifestStreamWrapper {
+    /** @var resource|null */
+    public $context;
+
+    public static string $content = '';
+
+    public static int $mtime = 1_700_000_000;
+
+    /** @var int How many times the manifest was opened */
+    public static int $opens = 0;
+
+    private int $position = 0;
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool {
+      self::$opens++;
+      $this->position = 0;
+
+      return true;
+    }
+
+    public function stream_read(int $count): string {
+      $chunk = substr(self::$content, $this->position, $count);
+      $this->position += strlen($chunk);
+
+      return $chunk;
+    }
+
+    public function stream_eof(): bool {
+      return $this->position >= strlen(self::$content);
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public function stream_stat(): array {
+      return $this->url_stat('', 0);
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public function url_stat(string $path, int $flags): array {
+      return [
+        'dev' => 0, 'ino' => 0, 'mode' => 0100644, 'nlink' => 0, 'uid' => 0,
+        'gid' => 0, 'rdev' => 0, 'size' => strlen(self::$content), 'atime' => self::$mtime, 'mtime' => self::$mtime,
+        'ctime' => self::$mtime, 'blksize' => -1, 'blocks' => -1,
       ];
     }
   }
@@ -51,16 +114,44 @@ function blocksSetFernDev(mixed $value): void {
   $prop->setValue(null, $value);
 }
 
+/**
+ * Writes a build manifest in the throwaway root and points the manifest_path filter at it.
+ *
+ * @param array<string, mixed> $manifest
+ */
+function useBlocksManifest(array $manifest): string {
+  $file = Fern::getRoot() . '/assets-manifest.json';
+  file_put_contents($file, json_encode($manifest, JSON_PRESERVE_ZERO_FRACTION));
+  Filters\expectApplied('fern:gutenberg:manifest_path')->andReturn($file);
+
+  return $file;
+}
+
+/**
+ * Starts a new request: forgets the singletons, keeps the root and its cache folder.
+ */
+function blocksNextRequest(): Blocks {
+  $config = Config::all();
+  Singleton::flushInstances();
+  Config::getInstance()->setConfig($config);
+
+  return Blocks::getInstance();
+}
+
 beforeEach(function (): void {
   Functions\when('untrailingslashit')->alias(fn (string $v): string => rtrim($v, '/'));
   Functions\when('trailingslashit')->alias(fn (string $v): string => rtrim($v, '/') . '/');
-  Config::getInstance()->setConfig(['root' => '/tmp/fern-blocks-root']);
+  $this->blocksRoot = sys_get_temp_dir() . '/fern-blocks-' . uniqid('', true);
+  mkdir($this->blocksRoot . '/cache', 0777, true);
+  Config::getInstance()->setConfig(['root' => $this->blocksRoot, 'core' => ['cache_dir' => $this->blocksRoot . '/cache']]);
+  FakeWpCacheStorage::install(false);
   blocksResetFernDev();
 });
 
 afterEach(function (): void {
   blocksResetFernDev();
   (new ReflectionProperty(Views::class, 'engine'))->setValue(null, null);
+  exec('rm -rf ' . escapeshellarg($this->blocksRoot));
 });
 
 describe('boot', function (): void {
@@ -72,18 +163,6 @@ describe('boot', function (): void {
     Filters\expectAdded('fern:core:views:ctx')->once();
 
     Blocks::boot();
-  });
-});
-
-describe('manifest path overrides', function (): void {
-  it('honours the manifest_path and cache_key filters', function (): void {
-    Filters\expectApplied('fern:gutenberg:manifest_path')->once()->andReturn('/custom/manifest.json');
-    Filters\expectApplied('fern:gutenberg:manifest_cache_key')->once()->andReturn('_custom_key');
-    Functions\when('get_transient')->justReturn(false);
-
-    $blocks = Blocks::getInstance();
-
-    expect($blocks)->toBeInstanceOf(Blocks::class);
   });
 });
 
@@ -156,36 +235,28 @@ describe('asset collection', function (): void {
 });
 
 describe('manifest loading', function (): void {
-  it('returns the cached manifest from the transient', function (): void {
-    Functions\when('get_transient')->justReturn(['pages' => ['cached' => true]]);
-
-    expect(Blocks::getInstance()->getManifest())->toBe(['pages' => ['cached' => true]]);
-  });
-
-  it('reads, decodes and caches the manifest from disk', function (): void {
-    $dir = sys_get_temp_dir() . '/fern-manifest-' . uniqid('', true);
-    mkdir($dir, 0777, true);
-    $file = $dir . '/manifest.json';
-    file_put_contents($file, json_encode(['pages' => ['/blocks/hero' => []]]));
-
-    if (!defined('HOUR_IN_SECONDS')) {
-      define('HOUR_IN_SECONDS', 3600);
-    }
-
-    Functions\when('get_transient')->justReturn(false);
-    Filters\expectApplied('fern:gutenberg:manifest_path')->andReturn($file);
-    Functions\expect('set_transient')->once();
+  it('reads the manifest the manifest_path filter names and keeps it in a generated PHP file', function (): void {
+    $built = ['pages' => ['/blocks/hero' => []], 'values' => ["it's", 'C:\\a\\', '\\\'', 'é', '', 7, -1.5, 2.0, true, false, null, ['x' => 1]]];
+    useBlocksManifest($built);
 
     $manifest = Blocks::getInstance()->getManifest();
 
-    expect($manifest)->toBe(['pages' => ['/blocks/hero' => []]]);
+    expect($manifest)->toBe($built)
+      ->and((include $this->blocksRoot . '/cache/blocks-manifest.php')['manifest'])->toBe($built);
+  });
 
-    unlink($file);
-    rmdir($dir);
+  it('reads a new build of the manifest at the next request', function (): void {
+    $file = useBlocksManifest(['pages' => ['/blocks/hero' => []]]);
+    Blocks::getInstance()->getManifest();
+
+    file_put_contents($file, json_encode(['pages' => ['/blocks/hero' => [], '/blocks/infobox' => []]]));
+    touch($file, time() + 60);
+    clearstatcache();
+
+    expect(blocksNextRequest()->getManifest())->toBe(['pages' => ['/blocks/hero' => [], '/blocks/infobox' => []]]);
   });
 
   it('throws when the manifest file is missing', function (): void {
-    Functions\when('get_transient')->justReturn(false);
     Filters\expectApplied('fern:gutenberg:manifest_path')->andReturn('/nope/missing-manifest.json');
 
     expect(fn () => Blocks::getInstance()->getManifest())
@@ -197,7 +268,6 @@ describe('manifest loading', function (): void {
     // file_get_contents returns false and the read-failure branch is hit.
     stream_wrapper_register('fernfail', FernFailingStreamWrapper::class);
 
-    Functions\when('get_transient')->justReturn(false);
     Filters\expectApplied('fern:gutenberg:manifest_path')->andReturn('fernfail://manifest.json');
 
     set_error_handler(static fn (): bool => true);
@@ -245,7 +315,7 @@ function blocksManifest(): array {
 
 describe('addBlockAssets', function (): void {
   it('extracts the external css and js of a PascalCase block page, without the assets every block shares', function (): void {
-    Functions\when('get_transient')->justReturn(blocksManifest());
+    useBlocksManifest(blocksManifest());
 
     $blocks = Blocks::getInstance();
     $blocks->addBlockAssets('Hero');
@@ -257,7 +327,7 @@ describe('addBlockAssets', function (): void {
   });
 
   it('keeps the shared bundle out of a block whose own inline css comes first', function (): void {
-    Functions\when('get_transient')->justReturn([
+    useBlocksManifest([
       'pages' => [
         '/blocks/imageslider' => [
           'styles' => [
@@ -280,7 +350,7 @@ describe('addBlockAssets', function (): void {
   });
 
   it('logs and skips when the block is absent from the manifest', function (): void {
-    Functions\when('get_transient')->justReturn(['pages' => []]);
+    useBlocksManifest(['pages' => []]);
     Functions\when('current_time')->justReturn('now');
 
     $blocks = Blocks::getInstance();
@@ -290,7 +360,7 @@ describe('addBlockAssets', function (): void {
   });
 
   it('processes a block only once', function (): void {
-    Functions\when('get_transient')->justReturn(blocksManifest());
+    useBlocksManifest(blocksManifest());
 
     $blocks = Blocks::getInstance();
     $blocks->addBlockAssets('hero');
@@ -302,12 +372,80 @@ describe('addBlockAssets', function (): void {
 
 describe('handleQueue', function (): void {
   it('collects the assets of a queued block from its PascalCase manifest page', function (): void {
-    Functions\when('get_transient')->justReturn(blocksManifest());
+    useBlocksManifest(blocksManifest());
 
     $blocks = Blocks::getInstance();
     $blocks->queueBlock('Hero');
 
     expect($blocks->handleQueue())->toBe(['css' => ['/hero.css'], 'js' => ['/hero.js']]);
+  });
+});
+
+describe('block assets of a build', function (): void {
+  it('computes the assets of the blocks once per build of the manifest, not for each queued block or request', function (): void {
+    // 40 block pages and 20 other pages, all loading the shared bundle.
+    $pages = [];
+
+    for ($i = 0; $i < 40; $i++) {
+      $pages["/blocks/Block{$i}"] = [
+        'styles' => [['type' => 'external', 'src' => '/shared.css'], ['type' => 'external', 'src' => "/b{$i}.css"]],
+        'scripts' => [['type' => 'external', 'value' => '/shared.js'], ['type' => 'external', 'value' => "/b{$i}.js"]],
+      ];
+    }
+
+    for ($i = 0; $i < 20; $i++) {
+      $pages["/page{$i}"] = ['styles' => [['type' => 'external', 'src' => '/shared.css']]];
+    }
+
+    stream_wrapper_register('fernmanifest', FernManifestStreamWrapper::class);
+    FernManifestStreamWrapper::$content = (string) json_encode(['pages' => $pages]);
+    FernManifestStreamWrapper::$opens = 0;
+    Filters\expectApplied('fern:gutenberg:manifest_path')->andReturn('fernmanifest://assets-manifest.json');
+    $assets = [];
+
+    try {
+      for ($request = 0; $request < 3; $request++) {
+        $blocks = blocksNextRequest();
+        $blocks->queueBlock('Block7');
+        $blocks->queueBlock('Block12');
+        $blocks->handleQueue();
+
+        for ($i = 0; $i < 40; $i++) {
+          $blocks->queueBlock("Block{$i}");
+        }
+
+        $assets[] = $blocks->handleQueue();
+      }
+    } finally {
+      stream_wrapper_unregister('fernmanifest');
+    }
+
+    expect(FernManifestStreamWrapper::$opens)->toBe(1)
+      ->and($assets[0]['css'])->toHaveCount(40)
+      ->and(array_slice($assets[0]['css'], 0, 4))->toBe(['/b7.css', '/b12.css', '/b0.css', '/b1.css'])
+      ->and(array_slice($assets[0]['js'], 0, 4))->toBe(['/b7.js', '/b12.js', '/b0.js', '/b1.js'])
+      ->and($assets[0]['css'])->not->toContain('/shared.css')
+      ->and($assets[0]['js'])->not->toContain('/shared.js')
+      ->and($assets[1])->toBe($assets[0])
+      ->and($assets[2])->toBe($assets[0]);
+  });
+
+  it('logs a block absent from the manifest once per request', function (): void {
+    blocksSetFernDev(true);
+    Functions\when('current_time')->justReturn('now');
+    useBlocksManifest(blocksManifest());
+
+    $blocks = Blocks::getInstance();
+    $blocks->queueBlock('Unknown');
+    $blocks->handleQueue();
+    $blocks->queueBlock('Hero');
+    $blocks->handleQueue();
+    $blocks->addBlockAssets('Unknown');
+
+    $log = (string) file_get_contents(Logger::getLogFilePath());
+
+    expect(substr_count($log, 'Block not found in manifest: /blocks/unknown'))->toBe(1)
+      ->and($blocks->getAssets())->toBe(['css' => ['/hero.css'], 'js' => ['/hero.js']]);
   });
 });
 
@@ -402,7 +540,7 @@ describe('addAssetsToContext', function (): void {
 });
 
 describe('registerBlocks', function (): void {
-  it('registers each block.json directory returned by the register filter', function (): void {
+  it('hands each block.json directory returned by the register filter to WordPress, with only the render callback', function (): void {
     $dir = sys_get_temp_dir() . '/fern-block-' . uniqid('', true);
     mkdir($dir, 0777, true);
     file_put_contents($dir . '/block.json', json_encode(['name' => 'acf/hero', 'title' => 'Hero']));
@@ -410,10 +548,7 @@ describe('registerBlocks', function (): void {
     Filters\expectApplied('fern:gutenberg:blocks_base_path')->andReturn('/base/App/Blocks');
     Filters\expectApplied('fern:gutenberg:blocks_register')->andReturn([$dir]);
 
-    Functions\expect('register_block_type')
-        ->once()
-        ->with($dir, Mockery::on(static fn (array $settings): bool => $settings['name'] === 'acf/hero'
-            && is_callable($settings['render_callback'])));
+    Functions\expect('register_block_type')->once()->with($dir, ['render_callback' => [Blocks::class, 'renderBlock']]);
 
     Blocks::getInstance()->registerBlocks();
 
@@ -461,23 +596,22 @@ describe('registerBlocks', function (): void {
     Blocks::getInstance()->registerBlocks();
   });
 
-  it('skips registration when an existing block.json cannot be read', function (): void {
-    // The block.json path resolves through a stream wrapper that reports the
-    // file as existing but refuses to open it, so file_get_contents === false.
+  it('never opens block.json itself: WordPress reads it, once', function (): void {
+    // The stream wrapper reports block.json as existing and counts every attempt to open it.
     stream_wrapper_register('fernfail', FernFailingStreamWrapper::class);
+    FernFailingStreamWrapper::$opens = 0;
 
-    Functions\expect('register_block_type')->never();
-
-    $method = new ReflectionMethod(Blocks::getInstance(), 'registerBlockPath');
-
-    set_error_handler(static fn (): bool => true);
+    Filters\expectApplied('fern:gutenberg:blocks_base_path')->andReturn('fernfail://blocks');
+    Filters\expectApplied('fern:gutenberg:blocks_register')->andReturn(['hero', 'infobox']);
+    Functions\expect('register_block_type')->twice();
 
     try {
-      $method->invoke(Blocks::getInstance(), 'fernfail://block-dir');
+      Blocks::getInstance()->registerBlocks();
     } finally {
-      restore_error_handler();
       stream_wrapper_unregister('fernfail');
     }
+
+    expect(FernFailingStreamWrapper::$opens)->toBe(0);
   });
 });
 

@@ -126,12 +126,14 @@ describe('fern:cache', function (): void {
 
   it('clear deletes the generated files', function (): void {
     (new FernCacheCommand())->warm();
+    file_put_contents($this->cliRoot . '/cache/blocks-manifest.php', "<?php\n\nreturn [];\n");
 
     (new FernCacheCommand())->clear();
 
     expect($this->cliRoot . '/cache/routes.php')->not->toBeFile()
       ->and($this->cliRoot . '/cache/includes.php')->not->toBeFile()
+      ->and($this->cliRoot . '/cache/blocks-manifest.php')->not->toBeFile()
       ->and(WP_CLI::$success)->toHaveCount(2)
-      ->and(WP_CLI::$success[1])->toContain('2');
+      ->and(WP_CLI::$success[1])->toContain('3');
   });
 });

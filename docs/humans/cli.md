@@ -49,7 +49,9 @@ They live outside the theme, in `wp-content/cache/fern/<hash of the theme root>/
 
 ### fern:cache:clear
 
-Deletes the routes cache and `includes.php` (and their copy in the persistent cache, see below). The next request writes them again.
+Deletes the routes cache, `includes.php` and `blocks-manifest.php` (and their copy in the persistent cache, see below). The next request writes them again.
+
+`blocks-manifest.php` holds the build manifest of the Gutenberg blocks (`public/assets/assets-manifest.json`, or the file of the `fern:gutenberg:manifest_path` filter) and the CSS / JS of each block. Fern writes it at the first request that collects block assets after each build: a new manifest is read at the next request, nothing to clear.
 
 ```bash
 wp fern:cache:clear

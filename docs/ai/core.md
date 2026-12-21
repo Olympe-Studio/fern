@@ -10,7 +10,7 @@ desc: Boot framework with config, triggers events
 params: config:arr:req:root key req, rendering_engine, core, theme, mailer
 throws: FernConfigurationExceptions:if App class missing
 ex: `Fern::defineConfig(['root'=>__DIR__,'rendering_engine'=>new Astro()])`
-notes: triggers fern:core:before_boot, fern:core:after_boot, calls App::boot(); `core.cache_dir`: folder of generated files (routes.php, includes.php), default `WP_CONTENT_DIR/cache/fern/<12 hex of md5(root)>/`
+notes: triggers fern:core:before_boot, fern:core:after_boot, calls App::boot(); `core.cache_dir`: folder of generated files (routes.php, includes.php, blocks-manifest.php), default `WP_CONTENT_DIR/cache/fern/<12 hex of md5(root)>/`
 ---
 ## getVersion
 sig: `static getVersion(): str`

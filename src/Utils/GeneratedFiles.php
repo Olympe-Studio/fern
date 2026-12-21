@@ -9,8 +9,9 @@ use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
 
 /**
- * The files Fern generates, the routes cache and the list of `App/_*.php` files to include, kept out of the theme so
- * it can be deployed read-only: in `wp-content/cache/fern/<site>/` by default, or in the `core.cache_dir` folder.
+ * The files Fern generates, the routes cache, the list of `App/_*.php` files to include and the build manifest of the
+ * blocks, kept out of the theme so it can be deployed read-only: in `wp-content/cache/fern/<site>/` by default, or in
+ * the `core.cache_dir` folder.
  *
  * When the folder cannot be written, a file's data goes to the persistent cache for a day instead, and one warning
  * is logged a day: requests read that data instead of generating the file again.
@@ -21,6 +22,9 @@ final class GeneratedFiles {
 
   /** @var string The list of `App/_*.php` files to include */
   public const INCLUDES = 'includes.php';
+
+  /** @var string The build manifest of the Gutenberg blocks and the assets of each block */
+  public const BLOCKS_MANIFEST = 'blocks-manifest.php';
 
   /** @var int How long the persistent cache keeps the data of a file that could not be written, and the warning quiet */
   private const FALLBACK_TTL = 86400;
@@ -42,7 +46,7 @@ final class GeneratedFiles {
   /**
    * The path of a generated file.
    *
-   * @param string $name self::ROUTES or self::INCLUDES
+   * @param string $name self::ROUTES, self::INCLUDES or self::BLOCKS_MANIFEST
    */
   public static function path(string $name): string {
     return self::dir() . '/' . $name;
@@ -53,7 +57,7 @@ final class GeneratedFiles {
    * When the folder cannot be written, keeps $fallback in the persistent cache for a day (see fallback()) and logs a
    * warning, once a day.
    *
-   * @param string $name     self::ROUTES or self::INCLUDES
+   * @param string $name     self::ROUTES, self::INCLUDES or self::BLOCKS_MANIFEST
    * @param string $content  The PHP file
    * @param mixed  $fallback The data the file holds, for fallback()
    *
@@ -74,7 +78,7 @@ final class GeneratedFiles {
 
     if (Cache::get($warned) === null) {
       Cache::set($warned, true, true, self::FALLBACK_TTL);
-      Logger::warning("Fern cannot write its generated files (routes cache, includes.php) in {$dir}: it keeps their data in the persistent cache for a day instead. Make this folder writable by PHP, set another one in the `core.cache_dir` config, or run `wp fern:cache:warm` at deploy as a user that can write it.");
+      Logger::warning("Fern cannot write its generated files (routes cache, includes.php, blocks manifest) in {$dir}: it keeps their data in the persistent cache for a day instead. Make this folder writable by PHP, set another one in the `core.cache_dir` config, or run `wp fern:cache:warm` at deploy as a user that can write it.");
     }
 
     return false;
@@ -83,7 +87,7 @@ final class GeneratedFiles {
   /**
    * The data of a generated file its folder could not hold (see write()), null when there is none.
    *
-   * @param string $name self::ROUTES or self::INCLUDES
+   * @param string $name self::ROUTES, self::INCLUDES or self::BLOCKS_MANIFEST
    */
   public static function fallback(string $name): mixed {
     return Cache::get(self::fallbackKey($name));
@@ -98,7 +102,7 @@ final class GeneratedFiles {
     $dir = self::dir();
     $deleted = [];
 
-    foreach ([self::ROUTES, self::INCLUDES] as $name) {
+    foreach ([self::ROUTES, self::INCLUDES, self::BLOCKS_MANIFEST] as $name) {
       $path = $dir . '/' . $name;
 
       if (is_file($path) && @unlink($path)) {

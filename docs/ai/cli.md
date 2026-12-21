@@ -62,5 +62,5 @@ notes: run at deploy, before PHP-FPM restarts (opcache with validate_timestamps=
 
 ## fern:cache:clear
 sig: `wp fern:cache:clear`
-desc: Deletes `routes.php`, `includes.php` and their persistent-cache copies; next request regenerates them
-notes: restart PHP-FPM after it when opcache never revalidates
+desc: Deletes `routes.php`, `includes.php`, `blocks-manifest.php` and their persistent-cache copies; next request regenerates them
+notes: restart PHP-FPM after it when opcache never revalidates; `blocks-manifest.php` = blocks build manifest (filter `fern:gutenberg:manifest_path`) + CSS/JS of each block, rewritten by the first request after the manifest's mtime or size changes
