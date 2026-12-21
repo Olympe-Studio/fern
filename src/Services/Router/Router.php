@@ -74,10 +74,7 @@ class Router extends Singleton {
     parent::__construct();
 
     $this->request = Request::getInstance();
-    $config = Config::get('core.routes');
-    $config = is_array($config) ? $config : [];
-    /** @var RouterConfig $config */
-    $this->config = $config;
+    $this->config = self::readConfig();
     $this->controllerResolver = ControllerResolver::getInstance();
     $this->attributeManager = AttributesManager::getInstance();
     $this->didPass = false;
@@ -90,6 +87,18 @@ class Router extends Singleton {
    */
   public function getConfig(): array {
     return $this->config;
+  }
+
+  /**
+   * The `core.routes` config.
+   *
+   * @return RouterConfig
+   */
+  private static function readConfig(): array {
+    $config = Config::get('core.routes');
+
+    /** @var RouterConfig */
+    return is_array($config) ? $config : [];
   }
 
   /**
@@ -128,6 +137,48 @@ class Router extends Singleton {
     if ($req->isPost() && $req->isAction()) {
       Events::on('pre_get_posts', self::lightenMainQuery(...), 10, 1);
     }
+
+    // Front pages only: the main query of an admin list is not a route, and an action keeps the query of its page.
+    if (!$req->isAdmin() && !$req->isAction()) {
+      Filters::on('posts_pre_query', static function (?array $posts, WP_Query $query): ?array {
+        return $query->is_main_query() ? Router::getInstance()->skipTurnedOffRoute($posts, $query) : $posts;
+      }, 10, 2);
+
+      if (self::turnsOff(self::readConfig(), 'feed')) {
+        remove_action('wp_head', 'feed_links', 2);
+        remove_action('wp_head', 'feed_links_extra', 3);
+      }
+    }
+  }
+
+  /**
+   * Answers a route the config turns off (a search, an author, tag, category or date archive, a feed) before
+   * WordPress queries its posts: the main query returns no post without SQL, and WordPress answers 404 as to an
+   * unknown URL, with the 404 page instead of a feed.
+   *
+   * @param array<mixed>|null $posts The posts of the query, null to let WordPress query them
+   * @param WP_Query          $query The main query
+   *
+   * @return array<mixed>|null
+   */
+  private function skipTurnedOffRoute(?array $posts, WP_Query $query): ?array {
+    if (!$this->isTurnedOffRoute()) {
+      return $posts;
+    }
+
+    // WordPress would cache the empty list under the key of the query it skips.
+    $query->set('cache_results', false);
+    $query->set_404();
+    // A 404 keeps the feed flag, and WordPress renders a feed even then.
+    $query->is_feed = false;
+    $wp = $GLOBALS['wp'] ?? null;
+
+    if ($wp instanceof \WP) {
+      // A 404 status and an HTML page, instead of the headers of a feed and the query of its date.
+      $wp->query_vars['error'] = '404';
+    }
+
+    return [];
   }
 
   /**
@@ -726,17 +777,35 @@ class Router extends Singleton {
       return false;
     }
 
-    $disabled = $this->getConfig()['disable'] ?? [];
-
     return $this->request->is404()
       // Always return 404 for attachments as it should never create pages beside the media URL.
       || $this->request->isAttachment()
-      // User can disable author, tag, category and date archives.
-      || ((!isset($disabled['author_archive']) || $disabled['author_archive'] !== false) && $this->request->isAuthor())
-      || ((!isset($disabled['tag_archive']) || $disabled['tag_archive'] !== false) && $this->request->isTag())
-      || ((!isset($disabled['category_archive']) || $disabled['category_archive'] !== false) && $this->request->isCategory())
-      || ((!isset($disabled['date_archive']) || $disabled['date_archive'] !== false) && $this->request->isDate())
-      || ((!isset($disabled['feed']) || $disabled['feed'] !== false) && $this->request->isFeed())
-      || ((!isset($disabled['search']) || $disabled['search'] !== false) && $this->request->isSearch());
+      || $this->isTurnedOffRoute();
+  }
+
+  /**
+   * Whether the request is a route the config turns off: a search, an author, tag, category or date archive, or a
+   * feed. Each one is off unless its key in `core.routes.disable` is false. Reads the main query.
+   */
+  private function isTurnedOffRoute(): bool {
+    $req = $this->request;
+    $config = $this->config;
+
+    return (self::turnsOff($config, 'author_archive') && $req->isAuthor())
+      || (self::turnsOff($config, 'tag_archive') && $req->isTag())
+      || (self::turnsOff($config, 'category_archive') && $req->isCategory())
+      || (self::turnsOff($config, 'date_archive') && $req->isDate())
+      || (self::turnsOff($config, 'feed') && $req->isFeed())
+      || (self::turnsOff($config, 'search') && $req->isSearch());
+  }
+
+  /**
+   * Whether the config turns off a type of route.
+   *
+   * @param RouterConfig                                                                     $config
+   * @param 'author_archive'|'tag_archive'|'category_archive'|'date_archive'|'feed'|'search' $type
+   */
+  private static function turnsOff(array $config, string $type): bool {
+    return ($config['disable'][$type] ?? true) !== false;
   }
 }

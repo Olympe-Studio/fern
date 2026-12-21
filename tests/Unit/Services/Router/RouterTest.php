@@ -36,6 +36,7 @@ final class RouterFakeRequest extends TestRequest {
     $this->opts = array_merge([
       'method' => 'GET',
       'action' => false,
+      'admin' => false,
       'rest' => false,
       'ajax' => false,
       'cron' => false,
@@ -84,6 +85,10 @@ final class RouterFakeRequest extends TestRequest {
 
   public function isAction(): bool {
     return (bool) $this->opts['action'];
+  }
+
+  public function isAdmin(): bool {
+    return (bool) $this->opts['admin'];
   }
 
   public function isREST(): bool {
@@ -542,6 +547,187 @@ describe('main query of an action', function (): void {
     'POST form' => [['method' => 'POST']],
     'GET with X-Fern-Action' => [['action' => true]],
   ]);
+});
+
+/**
+ * A query that runs the posts_pre_query filter as WP_Query::get_posts() does: WordPress sends the SQL of the query
+ * only when the filter returns null. Counts the SQL queries it sends.
+ */
+final class RouterFakePostsQuery extends WP_Query {
+  public int $sqlQueries = 0;
+
+  public bool $is_404 = false;
+
+  public bool $is_feed;
+
+  public function __construct(private bool $main = true, bool $feed = false) {
+    parent::__construct([]);
+    $this->is_feed = $feed;
+  }
+
+  public function is_main_query(): bool {
+    return $this->main;
+  }
+
+  public function set(string $key, mixed $value): void {
+    $this->query_vars[$key] = $value;
+  }
+
+  /**
+   * As WordPress does, a 404 keeps the feed flag.
+   */
+  public function set_404(): void {
+    $this->is_404 = true;
+  }
+
+  /**
+   * @param callable $prePosts The posts_pre_query filter
+   *
+   * @return array<int, mixed>
+   */
+  public function fetchPosts(callable $prePosts): array {
+    $posts = $prePosts(null, $this);
+
+    if ($posts === null) {
+      $this->sqlQueries++;
+
+      return [];
+    }
+
+    return is_array($posts) ? $posts : [];
+  }
+}
+
+describe('routes turned off', function (): void {
+  beforeEach(function (): void {
+    $GLOBALS['wp'] = new WP();
+  });
+
+  afterEach(function (): void {
+    unset($GLOBALS['wp']);
+  });
+
+  it('answers a search with a 404 without querying its posts, as search is off by default', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery();
+
+    $posts = $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($posts)->toBe([])
+      ->and($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue()
+      ->and($GLOBALS['wp']->query_vars)->toBe(['error' => '404']);
+  });
+
+  it('queries the posts of a search turned on by false, and leaves it a search', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['disable' => ['search' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery();
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(1)
+      ->and($query->is_404)->toBeFalse()
+      ->and($query->query_vars)->toBe([])
+      ->and($GLOBALS['wp']->query_vars)->toBe([]);
+  });
+
+  it('answers each archive turned off by default with a 404, without querying its posts', function (string $type): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest([$type => true]));
+    $query = new RouterFakePostsQuery();
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue();
+  })->with(['author', 'tag', 'category', 'date', 'feed']);
+
+  it('answers a feed turned off with the 404 page, not with a feed', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['feed' => true]));
+    $query = new RouterFakePostsQuery(feed: true);
+    $GLOBALS['wp']->query_vars = ['feed' => 'feed'];
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->is_feed)->toBeFalse()
+      ->and($GLOBALS['wp']->query_vars)->toBe(['feed' => 'feed', 'error' => '404']);
+  });
+
+  it('serves a feed turned on by false', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['disable' => ['feed' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    $hooks = bootRouterHooks(new RouterFakeRequest(['feed' => true]));
+    $query = new RouterFakePostsQuery(feed: true);
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(1)
+      ->and($query->is_feed)->toBeTrue()
+      ->and($query->is_404)->toBeFalse();
+  });
+
+  it('keeps the main query of an admin list or of an action', function (array $opts): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true, ...$opts]));
+
+    expect($hooks)->not->toHaveKey('posts_pre_query');
+  })->with([
+    'admin search of the posts' => [['admin' => true]],
+    'action' => [['action' => true, 'method' => 'POST']],
+  ]);
+
+  it('prints no feed link in the head of the pages when feeds are off', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    FernTest::setCurrentRequest(new RouterFakeRequest());
+    add_action('wp_head', 'feed_links', 2);
+    add_action('wp_head', 'feed_links_extra', 3);
+    Functions\when('add_filter')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
+
+    Router::boot();
+
+    expect(has_action('wp_head', 'feed_links'))->toBeFalse()
+      ->and(has_action('wp_head', 'feed_links_extra'))->toBeFalse();
+  });
+
+  it('keeps the feed links of the head when feeds are turned on by false', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['disable' => ['feed' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    FernTest::setCurrentRequest(new RouterFakeRequest());
+    add_action('wp_head', 'feed_links', 2);
+    add_action('wp_head', 'feed_links_extra', 3);
+    Functions\when('add_filter')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
+
+    Router::boot();
+
+    expect(has_action('wp_head', 'feed_links'))->toBe(2)
+      ->and(has_action('wp_head', 'feed_links_extra'))->toBe(3);
+  });
+
+  it('leaves the other queries of a search turned off alone', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery(main: false);
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(1)
+      ->and($query->is_404)->toBeFalse();
+  });
 });
 
 describe('context of an action', function (): void {

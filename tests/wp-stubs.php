@@ -212,3 +212,13 @@ if (!class_exists('WP_Term_Query')) {
     }
   }
 }
+
+if (!class_exists('WP')) {
+  /**
+   * The WordPress environment (`global $wp`): the query vars of the request.
+   */
+  class WP {
+    /** @var array<string, mixed> */
+    public array $query_vars = [];
+  }
+}
