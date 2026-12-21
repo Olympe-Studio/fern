@@ -797,7 +797,7 @@ private function getRelatedProducts(array $product): array {
 1. Check `$handle` matches exactly (case-sensitive)
 2. Verify the page/post exists
 3. Check for conflicting controllers with same handle
-4. Clear route cache if enabled
+4. In production, run `wp fern:cache:warm` after deploying controllers, before PHP-FPM restarts
 
 ### Action Not Found
 

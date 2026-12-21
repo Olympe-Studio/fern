@@ -4,15 +4,21 @@ use Brain\Monkey\Functions;
 use Fern\Core\Config;
 use Fern\Core\Factory\Singleton;
 use Fern\Core\Utils\Autoloader;
+use Tests\Fixtures\FakeWpCacheStorage;
+
+if (!defined('ABSPATH')) {
+  define('ABSPATH', '/tmp/fern-test-abspath/');
+}
 
 /**
  * Creates a throwaway framework root with an App directory and points the
- * config at it.
+ * config at it, with its cache folder inside: `<root>/cache`.
  */
 function makeAutoloaderRoot(): string {
   $root = sys_get_temp_dir() . '/fern-autoloader-' . uniqid('', true);
   mkdir($root . '/App', 0777, true);
-  Config::getInstance()->setConfig(['root' => $root]);
+  mkdir($root . '/cache');
+  Config::getInstance()->setConfig(['root' => $root, 'core' => ['cache_dir' => $root . '/cache']]);
 
   return $root;
 }
@@ -64,6 +70,8 @@ function resetAutoloaderCache(): void {
 
 beforeEach(function (): void {
   resetAutoloaderCache();
+  // In production, a missing generated file makes Fern look for its data in the persistent cache.
+  FakeWpCacheStorage::install(false);
 });
 
 afterEach(function (): void {
@@ -75,18 +83,33 @@ afterEach(function (): void {
 });
 
 describe('includes path resolution', function (): void {
-  it('builds the includes path from the configured root', function (): void {
+  it('puts includes.php in the cache folder of the config', function (): void {
     $this->autoloaderRoot = makeAutoloaderRoot();
 
-    expect(Autoloader::getIncludesPath())->toBe($this->autoloaderRoot . '/includes.php');
+    expect(Autoloader::getIncludesPath())->toBe($this->autoloaderRoot . '/cache/includes.php');
   });
 
-  it('normalises a trailing slash on the root', function (): void {
+  it('normalises a trailing slash on the cache folder', function (): void {
     $root = makeAutoloaderRoot();
-    Config::getInstance()->setConfig(['root' => $root . '/']);
+    Config::getInstance()->setConfig(['root' => $root, 'core' => ['cache_dir' => $root . '/cache/']]);
     $this->autoloaderRoot = $root;
 
-    expect(Autoloader::getIncludesPath())->toBe($root . '/includes.php');
+    expect(Autoloader::getIncludesPath())->toBe($root . '/cache/includes.php');
+  });
+
+  it('puts includes.php in a folder of wp-content/cache/fern of its own for each theme by default', function (): void {
+    if (!defined('WP_CONTENT_DIR')) {
+      define('WP_CONTENT_DIR', '/srv/site/wp-content');
+    }
+
+    $this->autoloaderRoot = makeAutoloaderRoot();
+    Config::getInstance()->setConfig(['root' => $this->autoloaderRoot]);
+    $first = Autoloader::getIncludesPath();
+    Singleton::flushInstances();
+    Config::getInstance()->setConfig(['root' => $this->autoloaderRoot . '-other']);
+
+    expect($first)->toMatch('#^' . preg_quote(WP_CONTENT_DIR, '#') . '/cache/fern/[0-9a-f]{12}/includes\.php$#')
+      ->and(Autoloader::getIncludesPath())->not->toBe($first);
   });
 });
 
@@ -102,12 +125,12 @@ describe('load in development', function (): void {
 
     Autoloader::load();
 
-    $includes = $this->autoloaderRoot . '/includes.php';
+    $includes = $this->autoloaderRoot . '/cache/includes.php';
     expect($includes)->toBeFile()
       ->and(defined($marker))->toBeTrue();
 
     $generated = file_get_contents($includes);
-    expect($generated)->toContain("require_once __DIR__ . '/App/_bootstrap.php';")
+    expect($generated)->toContain("require_once '{$this->autoloaderRoot}/App/_bootstrap.php';")
       ->and($generated)->toContain('Environment: development')
       ->and($generated)->not->toContain('HomeController.php');
   });
@@ -117,7 +140,7 @@ describe('load in development', function (): void {
     $devProp = new ReflectionProperty(\Fern\Core\Fern::class, 'isDev');
     $devProp->setValue(null, true);
 
-    $includes = $this->autoloaderRoot . '/includes.php';
+    $includes = $this->autoloaderRoot . '/cache/includes.php';
     file_put_contents($includes, "<?php // stale\n");
 
     writeFile($this->autoloaderRoot, 'App/_init.php', "<?php\n");
@@ -126,7 +149,7 @@ describe('load in development', function (): void {
 
     $generated = file_get_contents($includes);
     expect($generated)->not->toContain('// stale')
-      ->and($generated)->toContain("require_once __DIR__ . '/App/_init.php';");
+      ->and($generated)->toContain("require_once '{$this->autoloaderRoot}/App/_init.php';");
   });
 });
 
@@ -137,7 +160,7 @@ describe('load in production', function (): void {
     $devProp->setValue(null, false);
 
     $marker = 'FERN_PROD_' . strtoupper(substr(md5(uniqid('', true)), 0, 8));
-    $includes = $this->autoloaderRoot . '/includes.php';
+    $includes = $this->autoloaderRoot . '/cache/includes.php';
     file_put_contents($includes, "<?php define('{$marker}', true);\n");
 
     writeFile($this->autoloaderRoot, 'App/_should_not_be_scanned.php', "<?php\n");
@@ -160,12 +183,12 @@ describe('load in production', function (): void {
 
     Autoloader::load();
 
-    $includes = $this->autoloaderRoot . '/includes.php';
+    $includes = $this->autoloaderRoot . '/cache/includes.php';
     expect($includes)->toBeFile();
 
     $generated = file_get_contents($includes);
     expect($generated)->toContain('Environment: production')
-      ->and($generated)->toContain("require_once __DIR__ . '/App/_prodgen.php';");
+      ->and($generated)->toContain("require_once '{$this->autoloaderRoot}/App/_prodgen.php';");
   });
 });
 
@@ -182,10 +205,10 @@ describe('underscore file discovery', function (): void {
 
     Autoloader::load();
 
-    $generated = file_get_contents($this->autoloaderRoot . '/includes.php');
+    $generated = file_get_contents($this->autoloaderRoot . '/cache/includes.php');
 
-    expect($generated)->toContain("require_once __DIR__ . '/App/_top.php';")
-      ->and($generated)->toContain("require_once __DIR__ . '/App/Hooks/_nested.php';")
+    expect($generated)->toContain("require_once '{$this->autoloaderRoot}/App/_top.php';")
+      ->and($generated)->toContain("require_once '{$this->autoloaderRoot}/App/Hooks/_nested.php';")
       ->and($generated)->not->toContain('Regular.php')
       ->and($generated)->not->toContain('_ignore.txt');
   });
@@ -199,9 +222,66 @@ describe('underscore file discovery', function (): void {
 
     Autoloader::load();
 
-    $generated = file_get_contents($this->autoloaderRoot . '/includes.php');
+    $generated = file_get_contents($this->autoloaderRoot . '/cache/includes.php');
 
     expect($generated)->toContain('Files: 0 (underscore files only)');
+  });
+});
+
+describe('files Fern 2 generated in the theme', function (): void {
+  it('leaves the routes cache of App out of includes.php', function (): void {
+    $this->autoloaderRoot = makeAutoloaderRoot();
+    (new ReflectionProperty(\Fern\Core\Fern::class, 'isDev'))->setValue(null, true);
+    writeFile($this->autoloaderRoot, 'App/_routes_cache.fern.php', "<?php return [];\n");
+    writeFile($this->autoloaderRoot, 'App/_kept.php', "<?php\n");
+
+    Autoloader::load();
+
+    expect(file_get_contents($this->autoloaderRoot . '/cache/includes.php'))->toContain('_kept.php')
+      ->not->toContain('_routes_cache.fern.php');
+  });
+
+  it('deletes the includes.php Fern generated at the root, and no other', function (bool $generated): void {
+    $this->autoloaderRoot = makeAutoloaderRoot();
+    (new ReflectionProperty(\Fern\Core\Fern::class, 'isDev'))->setValue(null, false);
+    $legacy = writeFile(
+        $this->autoloaderRoot,
+        'includes.php',
+        $generated ? "<?php\n/**\n * Fern Framework Auto-Generated Includes\n */\n" : "<?php // the theme's own\n",
+    );
+
+    Autoloader::load();
+
+    expect(is_file($legacy))->toBe(!$generated);
+  })->with(['generated by Fern' => true, 'of the theme' => false]);
+});
+
+describe('a cache folder PHP cannot write', function (): void {
+  it('includes the underscore files without scanning App on every request, and says so once', function (): void {
+    $this->autoloaderRoot = makeAutoloaderRoot();
+    (new ReflectionProperty(\Fern\Core\Fern::class, 'isDev'))->setValue(null, false);
+    FakeWpCacheStorage::install(false);
+    Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
+    $marker = 'FERN_UNWRITABLE_' . strtoupper(substr(md5(uniqid('', true)), 0, 8));
+    writeFile($this->autoloaderRoot, 'App/_first.php', "<?php define('{$marker}_FIRST', true);\n");
+    chmod($this->autoloaderRoot . '/cache', 0555);
+
+    Autoloader::load();
+    writeFile($this->autoloaderRoot, 'App/_added.php', "<?php define('{$marker}_ADDED', true);\n");
+    // A deploy deleted a file of the list.
+    unlink($this->autoloaderRoot . '/App/_first.php');
+    resetAutoloaderCache();
+    Singleton::flushInstances();
+    Config::getInstance()->setConfig(['root' => $this->autoloaderRoot, 'core' => ['cache_dir' => $this->autoloaderRoot . '/cache']]);
+    Autoloader::load();
+    chmod($this->autoloaderRoot . '/cache', 0777);
+    $log = (string) file_get_contents($this->autoloaderRoot . '/logs/debug.log');
+
+    expect(defined($marker . '_FIRST'))->toBeTrue()
+      ->and(defined($marker . '_ADDED'))->toBeFalse()
+      ->and($this->autoloaderRoot . '/cache/includes.php')->not->toBeFile()
+      ->and(substr_count($log, 'WARNING'))->toBe(1)
+      ->and($log)->toContain($this->autoloaderRoot . '/cache');
   });
 });
 
@@ -330,7 +410,7 @@ describe('concurrent requests in development', function (): void {
     writeFile($this->autoloaderRoot, 'App/_same.php', "<?php\n");
 
     Autoloader::load();
-    $includes = $this->autoloaderRoot . '/includes.php';
+    $includes = $this->autoloaderRoot . '/cache/includes.php';
     touch($includes, time() - 100);
     clearstatcache();
     $before = [filemtime($includes), file_get_contents($includes)];
@@ -358,7 +438,7 @@ describe('concurrent requests in development', function (): void {
 
   it('never lets a request read a partly written includes.php', function (): void {
     $this->autoloaderRoot = makeAutoloaderRoot();
-    $includes = $this->autoloaderRoot . '/includes.php';
+    $includes = $this->autoloaderRoot . '/cache/includes.php';
     $writer = proc_open([PHP_BINARY, __DIR__ . '/regenerate-includes.php', $this->autoloaderRoot], [], $pipes);
     $partial = 0;
 

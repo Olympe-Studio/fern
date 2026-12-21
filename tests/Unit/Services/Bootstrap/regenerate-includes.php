@@ -7,7 +7,7 @@ use Fern\Core\Utils\Autoloader;
 require dirname(__DIR__, 4) . '/vendor/autoload.php';
 
 $root = $argv[1];
-Config::getInstance()->setConfig(['root' => $root]);
+Config::getInstance()->setConfig(['root' => $root, 'core' => ['cache_dir' => $root . '/cache']]);
 (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, true);
 $cache = new ReflectionProperty(Autoloader::class, 'filePathCache');
 $create = new ReflectionMethod(Autoloader::class, 'createIncludesFile');

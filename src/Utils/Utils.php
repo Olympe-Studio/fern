@@ -53,11 +53,19 @@ class Utils {
    *
    * @param string $path    The file to write
    * @param string $content Its new content
+   *
+   * @return bool Whether the file holds the new content
    */
-  public static function writeAtomically(string $path, string $content): void {
+  public static function writeAtomically(string $path, string $content): bool {
     $temporary = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
-    file_put_contents($temporary, $content);
-    rename($temporary, $path);
+
+    if (file_put_contents($temporary, $content) === false || !rename($temporary, $path)) {
+      @unlink($temporary);
+
+      return false;
+    }
+
+    return true;
   }
 
   /**

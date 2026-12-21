@@ -62,6 +62,8 @@
   - `--subdir=X` - subdirectory
   - `--create-page` - create WP page
   - `--light` - minimal template
+- `wp fern:cache:warm` - write routes cache + includes.php (run at deploy, before PHP-FPM restart)
+- `wp fern:cache:clear` - delete them
 
 ## Files
 - [core.md](./core.md) - Fern,Config,Context,Singleton

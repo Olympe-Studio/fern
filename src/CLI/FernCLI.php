@@ -8,6 +8,8 @@ use WP_CLI;
 class FernCLI {
   public function __construct() {
     WP_CLI::add_command('fern:controller', FernControllerCommand::class);
+    WP_CLI::add_command('fern:cache:warm', [new FernCacheCommand(), 'warm']);
+    WP_CLI::add_command('fern:cache:clear', [new FernCacheCommand(), 'clear']);
   }
 
   /**

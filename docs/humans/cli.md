@@ -4,7 +4,7 @@
 
 ## Overview
 
-Fern provides WP-CLI commands for generating boilerplate code. These commands are available when running WP-CLI in your WordPress installation.
+Fern provides WP-CLI commands for generating boilerplate code and for the files Fern generates (routes cache, `includes.php`). These commands are available when running WP-CLI in your WordPress installation.
 
 ## Prerequisites
 
@@ -36,6 +36,28 @@ wp fern:controller create <name> <handle> [--subdir=<subdir>] [--create-page] [-
 | `--subdir=<subdir>` | Place controller in a subdirectory of `App/Controllers/` |
 | `--create-page` | When handle is `page`, automatically create a WordPress page |
 | `--light` | Use minimal template without example actions |
+
+### fern:cache:warm
+
+Scans `App/` and writes the files Fern generates: the routes cache (`routes.php`) and the list of `App/_*.php` files to include (`includes.php`).
+
+```bash
+wp fern:cache:warm
+```
+
+They live outside the theme, in `wp-content/cache/fern/<hash of the theme root>/`, or in the folder set by the `core.cache_dir` config. Fern writes them on its own when they are missing, but run this command at deploy, once the new code is in place and **before PHP-FPM restarts**: an opcache that never revalidates timestamps (`opcache.validate_timestamps=0`) keeps serving the files it compiled until then. Run it as a user that can write the folder; the command fails when it cannot.
+
+### fern:cache:clear
+
+Deletes the routes cache and `includes.php` (and their copy in the persistent cache, see below). The next request writes them again.
+
+```bash
+wp fern:cache:clear
+```
+
+Restart PHP-FPM afterwards when its opcache never revalidates timestamps.
+
+When PHP cannot write the cache folder, Fern keeps the data of these files in the persistent cache (object cache or transients) for a day and logs one warning a day, instead of scanning the controllers on every request: make the folder writable, set `core.cache_dir`, or run `wp fern:cache:warm` at deploy.
 
 ---
 
@@ -274,6 +296,13 @@ wp fern:controller create Reports my-reports --subdir=Admin
 ```bash
 # Use light template for minimal boilerplate
 wp fern:controller create Test product --light
+```
+
+### Deploying
+
+```bash
+# After the code is in place (git pull, composer install), before restarting PHP-FPM
+wp fern:cache:warm
 ```
 
 ---

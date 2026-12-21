@@ -16,6 +16,12 @@ class Autoloader extends Singleton {
   /** @var string The path to the includes.php file */
   public string $includesPath;
 
+  /** @var string The comment that marks the includes.php Fern 2 generated at the root of the theme */
+  private const GENERATED_MARK = 'Fern Framework Auto-Generated Includes';
+
+  /** @var string The routes cache Fern 2 wrote in App, never to include */
+  private const LEGACY_ROUTES_CACHE = '_routes_cache.fern.php';
+
   /** 
    * @var array<string, array<string>> Caches file paths to avoid repeated directory scans
    */
@@ -35,7 +41,7 @@ class Autoloader extends Singleton {
   public function __construct() {
     parent::__construct();
 
-    $this->includesPath = self::addTrailingSlash(Fern::getRoot()) . 'includes.php';
+    $this->includesPath = GeneratedFiles::path(GeneratedFiles::INCLUDES);
   }
 
   /**
@@ -93,24 +99,44 @@ class Autoloader extends Singleton {
    * Boot the application
    */
   public static function load(): void {
-
-    $exists = file_exists(self::getIncludesPath());
+    $path = self::getIncludesPath();
 
     // Always load includes.php (contains only underscore files in both dev and prod)
-    if (!Fern::isDev() && $exists) {
-      require_once self::getIncludesPath();
+    if (!Fern::isDev() && file_exists($path)) {
+      require_once $path;
       return;
     }
 
-    // Get only underscore files (no controllers in any environment)
-    $underscoreFiles = self::getUnderscoreFiles();
+    // A cache folder PHP cannot write: the list of files is in the persistent cache.
+    $files = Fern::isDev() ? null : GeneratedFiles::fallback(GeneratedFiles::INCLUDES);
 
-    // Create includes.php with only underscore files
-    if (Fern::isDev() || !$exists) {
-      self::createIncludesFile($underscoreFiles);
+    if (!is_array($files)) {
+      // Get only underscore files (no controllers in any environment)
+      $files = self::getUnderscoreFiles();
 
-      require_once self::getIncludesPath();
+      if (self::createIncludesFile($files)) {
+        require_once $path;
+        return;
+      }
     }
+
+    // The list may predate a deploy that deleted one of them.
+    foreach ($files as $file) {
+      if (is_string($file) && is_file($file)) {
+        require_once $file;
+      }
+    }
+  }
+
+  /**
+   * Scans App for its underscore files and writes includes.php again, for `wp fern:cache:warm`.
+   *
+   * @return bool Whether includes.php was written
+   */
+  public static function generate(): bool {
+    self::$filePathCache = [];
+
+    return self::createIncludesFile(self::getUnderscoreFiles());
   }
 
   /**
@@ -172,18 +198,21 @@ class Autoloader extends Singleton {
   }
 
   /**
-   * Create includes.php file
+   * Create includes.php file, in the cache folder of Fern, and deletes the one Fern 2 generated at the root
    *
    * @param array<string> $files The files to include
+   *
+   * @return bool Whether includes.php lists these files
    */
-  private static function createIncludesFile(array $files): void {
+  private static function createIncludesFile(array $files): bool {
     $env = Fern::isDev() ? 'development' : 'production';
     $fileCount = count($files);
+    $mark = self::GENERATED_MARK;
 
     $content = <<<PHP
 <?php
 /**
- * Fern Framework Auto-Generated Includes
+ * {$mark}
  *
  * This file is auto-generated. DO NOT MODIFY.
  *
@@ -193,19 +222,27 @@ class Autoloader extends Singleton {
 
 declare(strict_types=1);
 
+defined('ABSPATH') || exit;
+
 PHP;
     $content .= PHP_EOL;
     foreach ($files as $file) {
-      $root = Fern::getRoot();
-      $relativePath = str_replace($root, '', $file);
-      $content .= "require_once __DIR__ . '{$relativePath}';" . PHP_EOL;
+      $content .= "require_once '" . addcslashes($file, "'\\") . "';" . PHP_EOL;
     }
     $path = self::getIncludesPath();
 
-    if (!is_file($path) || file_get_contents($path) !== $content) {
-      Utils::writeAtomically($path, $content);
-      self::forgetCompiled($path);
+    if ((!is_file($path) || file_get_contents($path) !== $content)
+      && !GeneratedFiles::write(GeneratedFiles::INCLUDES, $content, $files)) {
+      return false;
     }
+
+    $legacy = self::addTrailingSlash(Fern::getRoot()) . 'includes.php';
+
+    if (is_file($legacy) && str_contains((string) file_get_contents($legacy), self::GENERATED_MARK)) {
+      @unlink($legacy);
+    }
+
+    return true;
   }
 
   /**
@@ -222,6 +259,7 @@ PHP;
 
     return self::getFilesRecursively($appPath, fn(\SplFileInfo $fileInfo) => $fileInfo->isFile()
       && $fileInfo->getExtension() === 'php'
-      && str_starts_with($fileInfo->getFilename(), '_'));
+      && str_starts_with($fileInfo->getFilename(), '_')
+      && $fileInfo->getFilename() !== self::LEGACY_ROUTES_CACHE);
   }
 }

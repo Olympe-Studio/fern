@@ -185,7 +185,8 @@ final class RouterFakeRequest extends FakeRequest {
 function makeRouterRoot(): string {
   $root = sys_get_temp_dir() . '/fern-router-' . uniqid('', true);
   mkdir($root . '/App/Controllers', 0777, true);
-  Config::getInstance()->setConfig(['root' => $root]);
+  mkdir($root . '/cache');
+  Config::getInstance()->setConfig(['root' => $root, 'core' => ['cache_dir' => $root . '/cache']]);
 
   return $root;
 }
@@ -407,6 +408,8 @@ afterEach(function (): void {
 beforeEach(function (): void {
   Functions\when('wp_mkdir_p')->justReturn(true);
   Functions\when('get_option')->justReturn('UTF-8');
+  // In production, a missing routes cache file makes the resolver look for its data in the persistent cache.
+  FakeWpCacheStorage::install(false);
 });
 
 describe('boot', function (): void {
@@ -438,7 +441,7 @@ describe('boot', function (): void {
     writeRouterController($this->routerRoot, 'BootCost' . substr(md5(uniqid('', true)), 0, 8), 'boot-cost');
     ControllerResolver::getInstance();
     $this->flushSingletons();
-    Config::getInstance()->setConfig(['root' => $this->routerRoot]);
+    Config::getInstance()->setConfig(['root' => $this->routerRoot, 'core' => ['cache_dir' => $this->routerRoot . '/cache']]);
     bindRouterRequest(new RouterFakeRequest($request));
     Functions\when('add_filter')->justReturn(true);
     Functions\when('add_action')->justReturn(true);
@@ -788,7 +791,7 @@ describe('should404 branches', function (): void {
     $root = makeRouterRoot();
     Config::getInstance()->setConfig([
       'root' => $root,
-      'core' => ['routes' => ['disable' => ['tag_archive' => false]]],
+      'core' => ['routes' => ['disable' => ['tag_archive' => false]], 'cache_dir' => $root . '/cache'],
     ]);
     $this->routerRoot = $root;
     writeRouterController($root, 'TagView', 'page');

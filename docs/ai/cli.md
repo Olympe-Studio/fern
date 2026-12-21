@@ -54,3 +54,13 @@ Light (--light): minimal handle() only
 - Auto-removes 'Controller' suffix from name
 - Creates subdirs if needed
 - Errors if controller exists
+
+## fern:cache:warm
+sig: `wp fern:cache:warm`
+desc: Scans App, writes the routes cache (`routes.php`) and `includes.php` (App/_*.php files) in the cache folder: `core.cache_dir` config, default `WP_CONTENT_DIR/cache/fern/<12 hex of md5(root)>/`
+notes: run at deploy, before PHP-FPM restarts (opcache with validate_timestamps=0 keeps old files until then); errors when the folder is not writable
+
+## fern:cache:clear
+sig: `wp fern:cache:clear`
+desc: Deletes `routes.php`, `includes.php` and their persistent-cache copies; next request regenerates them
+notes: restart PHP-FPM after it when opcache never revalidates

@@ -96,6 +96,7 @@ Fern::defineConfig([
 - This method triggers `fern:core:before_boot` and `fern:core:after_boot` events
 - After configuration, it calls `\App\App::boot()` automatically
 - The `root` key is required; all other keys are optional
+- `core.cache_dir` sets the folder of the files Fern generates (routes cache, `includes.php`); by default `wp-content/cache/fern/<hash of the root>/`, created when missing. See [CLI](./cli.md#ferncachewarm) for `wp fern:cache:warm`
 
 ---
 
