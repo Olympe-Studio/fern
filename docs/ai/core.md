@@ -10,7 +10,7 @@ desc: Boot framework with config, triggers events
 params: config:arr:req:root key req, rendering_engine, core, theme, mailer
 throws: FernConfigurationExceptions:if App class missing
 ex: `Fern::defineConfig(['root'=>__DIR__,'rendering_engine'=>new Astro()])`
-notes: triggers fern:core:before_boot, fern:core:after_boot, calls App::boot(); `core.routes.disable`: search, author_archive, tag_archive, category_archive, date_archive, feed, each off (404 before the main query runs, no SQL) unless set to false; a feed off answers the 404 page and loses its `wp_head` links; `core.cache_dir`: folder of generated files (routes.php, includes.php, blocks-manifest.php), default `WP_CONTENT_DIR/cache/fern/<12 hex of md5(root)>/`; `core.images.settings.jpeg_quality`: int 0-100, forces the JPEG quality of generated sizes; unset -> WordPress's (82, or its filters'); `mailer`: from_name, from_address, host, port, username, password (req unless encryption=none), encryption: unset -> STARTTLS when the server offers it | `tls` | `ssl` | `none` (clear, local SMTP like Mailpit)
+notes: triggers fern:core:before_boot, fern:core:after_boot, calls App::boot(); `core.routes.enable`: list of route types the site answers, among search, author_archive, tag_archive, category_archive, date_archive, feed (default `[]`: all off); a type not listed answers 404 (`_404` controller) before the main query runs (no SQL); a feed off answers the 404 page and loses its `wp_head` links (`feed_links`, `feed_links_extra`); admin lists and actions are never off; Fern 2's `core.routes.disable` is not read (dev warning with the equivalent `enable`), unknown `enable` entries -> dev warning; `core.cache_dir`: folder of generated files (routes.php, includes.php, blocks-manifest.php), default `WP_CONTENT_DIR/cache/fern/<12 hex of md5(root)>/`; `core.images.settings.jpeg_quality`: int 0-100, forces the JPEG quality of generated sizes; unset -> WordPress's (82, or its filters'); `mailer`: from_name, from_address, host, port, username, password (req unless encryption=none), encryption: unset -> STARTTLS when the server offers it | `tls` | `ssl` | `none` (clear, local SMTP like Mailpit)
 ---
 ## getVersion
 sig: `static getVersion(): str`
@@ -49,7 +49,7 @@ sig: `static get(str $key, mixed $def=null): mixed`
 desc: Get config val with dot notation
 params: key:str:req:dot notation key|def:mixed:opt:default val
 ret: mixed:config val or def
-ex: `Config::get('core.routes.disable.search',false)`
+ex: `Config::get('core.routes.enable',[])`
 notes: results cached
 ---
 ## has

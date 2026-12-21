@@ -28,14 +28,8 @@ use WP_Query;
 
 /**
  * @phpstan-type RouterConfig array{
- *     disable?: array{
- *         author_archive?: bool,
- *         tag_archive?: bool,
- *         category_archive?: bool,
- *         date_archive?: bool,
- *         feed?: bool,
- *         search?: bool
- *     }
+ *     enable?: mixed,
+ *     disable?: mixed
  * }
  */
 class Router extends Singleton {
@@ -43,6 +37,11 @@ class Router extends Singleton {
    * @var array<string>
    */
   private const RESERVED_ACTIONS = ['handle', 'init', 'configure'];
+
+  /**
+   * @var list<string> The types of route `core.routes.enable` turns on: all of them are off by default
+   */
+  private const ROUTE_TYPES = ['search', 'author_archive', 'tag_archive', 'category_archive', 'date_archive', 'feed'];
 
   /**
    */
@@ -140,14 +139,43 @@ class Router extends Singleton {
 
     // Front pages only: the main query of an admin list is not a route, and an action keeps the query of its page.
     if (!$req->isAdmin() && !$req->isAction()) {
-      Filters::on('posts_pre_query', static function (?array $posts, WP_Query $query): ?array {
+      Filters::on('posts_pre_query', static function (mixed $posts, WP_Query $query): mixed {
         return $query->is_main_query() ? Router::getInstance()->skipTurnedOffRoute($posts, $query) : $posts;
       }, 10, 2);
 
-      if (self::turnsOff(self::readConfig(), 'feed')) {
+      $config = self::readConfig();
+
+      if (self::turnsOff($config, 'feed')) {
         remove_action('wp_head', 'feed_links', 2);
         remove_action('wp_head', 'feed_links_extra', 3);
       }
+
+      if (Fern::isDev()) {
+        self::warnAboutConfig($config);
+      }
+    }
+  }
+
+  /**
+   * Warns, in development, about a `core.routes` config that does not do what it seems to: the `disable` key of
+   * Fern 2, no longer read, with the `enable` list that replaces it, and the entries of `enable` that are not types
+   * of route.
+   *
+   * @param RouterConfig $config
+   */
+  private static function warnAboutConfig(array $config): void {
+    if (isset($config['disable'])) {
+      $on = array_filter((array) $config['disable'], static fn (mixed $off): bool => $off === false);
+      $enable = array_intersect(array_keys($on), self::ROUTE_TYPES);
+      $list = implode(', ', array_map(static fn (int|string $type): string => "'{$type}'", $enable));
+      Logger::warning("`core.routes.disable` is no longer read since Fern 3.0: every route `core.routes.enable` does not list answers 404. Replace it with 'routes' => ['enable' => [{$list}]] in the `core` config.");
+    }
+
+    $unknown = array_filter((array) ($config['enable'] ?? []), static fn (mixed $type): bool => !in_array($type, self::ROUTE_TYPES, true));
+
+    if ($unknown !== []) {
+      $names = implode(', ', array_map(static fn (mixed $type): string => '`' . (is_string($type) ? $type : json_encode($type)) . '`', $unknown));
+      Logger::warning("`core.routes.enable` turns nothing on for {$names}: the types of route are " . implode(', ', self::ROUTE_TYPES) . '.');
     }
   }
 
@@ -156,12 +184,10 @@ class Router extends Singleton {
    * WordPress queries its posts: the main query returns no post without SQL, and WordPress answers 404 as to an
    * unknown URL, with the 404 page instead of a feed.
    *
-   * @param array<mixed>|null $posts The posts of the query, null to let WordPress query them
-   * @param WP_Query          $query The main query
-   *
-   * @return array<mixed>|null
+   * @param mixed    $posts The posts of the query, null to let WordPress query them
+   * @param WP_Query $query The main query
    */
-  private function skipTurnedOffRoute(?array $posts, WP_Query $query): ?array {
+  private function skipTurnedOffRoute(mixed $posts, WP_Query $query): mixed {
     if (!$this->isTurnedOffRoute()) {
       return $posts;
     }
@@ -785,7 +811,7 @@ class Router extends Singleton {
 
   /**
    * Whether the request is a route the config turns off: a search, an author, tag, category or date archive, or a
-   * feed. Each one is off unless its key in `core.routes.disable` is false. Reads the main query.
+   * feed. Each one is off unless `core.routes.enable` lists it. Reads the main query.
    */
   private function isTurnedOffRoute(): bool {
     $req = $this->request;
@@ -800,12 +826,12 @@ class Router extends Singleton {
   }
 
   /**
-   * Whether the config turns off a type of route.
+   * Whether the config turns off a type of route: `core.routes.enable` does not list it.
    *
    * @param RouterConfig                                                                     $config
    * @param 'author_archive'|'tag_archive'|'category_archive'|'date_archive'|'feed'|'search' $type
    */
   private static function turnsOff(array $config, string $type): bool {
-    return ($config['disable'][$type] ?? true) !== false;
+    return !in_array($type, (array) ($config['enable'] ?? []), true);
   }
 }

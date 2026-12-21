@@ -598,6 +598,31 @@ final class RouterFakePostsQuery extends WP_Query {
   }
 }
 
+/**
+ * Boots the Router for a page request with this `core.routes` config, and returns what the Logger wrote meanwhile.
+ *
+ * @param array<string, mixed> $routes
+ */
+function bootRouterWithRoutes(array $routes, bool $dev): string {
+  $root = test()->routerRoot = makeRouterRoot();
+  Config::getInstance()->setConfig(['root' => $root, 'core' => ['routes' => $routes, 'cache_dir' => $root . '/cache']]);
+  Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
+  $log = \Fern\Core\Logger\Logger::getLogFilePath();
+  $before = is_file($log) ? (int) filesize($log) : 0;
+  clearstatcache();
+  (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, $dev);
+
+  try {
+    bootRouterHooks(new RouterFakeRequest());
+  } finally {
+    (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, null);
+  }
+
+  clearstatcache();
+
+  return is_file($log) ? (string) file_get_contents($log, offset: $before) : '';
+}
+
 describe('routes turned off', function (): void {
   beforeEach(function (): void {
     $GLOBALS['wp'] = new WP();
@@ -620,11 +645,11 @@ describe('routes turned off', function (): void {
       ->and($GLOBALS['wp']->query_vars)->toBe(['error' => '404']);
   });
 
-  it('queries the posts of a search turned on by false, and leaves it a search', function (): void {
+  it('queries the posts of a search that core.routes.enable lists, and leaves it a search', function (): void {
     $this->routerRoot = makeRouterRoot();
     Config::getInstance()->setConfig([
       'root' => $this->routerRoot,
-      'core' => ['routes' => ['disable' => ['search' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+      'core' => ['routes' => ['enable' => ['search']], 'cache_dir' => $this->routerRoot . '/cache'],
     ]);
     $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
     $query = new RouterFakePostsQuery();
@@ -635,6 +660,58 @@ describe('routes turned off', function (): void {
       ->and($query->is_404)->toBeFalse()
       ->and($query->query_vars)->toBe([])
       ->and($GLOBALS['wp']->query_vars)->toBe([]);
+  });
+
+  it('no longer reads core.routes.disable: a search it turned on answers 404 without querying its posts', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['disable' => ['search' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery();
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue();
+  });
+
+  it('warns in development that core.routes.disable is no longer read, with the core.routes.enable that replaces it', function (): void {
+    $logged = bootRouterWithRoutes(['disable' => [
+      'author_archive' => true,
+      'tag_archive' => true,
+      'category_archive' => false,
+      'date_archive' => true,
+      'feed' => false,
+      'search' => true,
+    ]], dev: true);
+
+    expect($logged)->toContain('WARNING')
+      ->toContain('`core.routes.disable` is no longer read')
+      ->toContain("'routes' => ['enable' => ['category_archive', 'feed']]");
+  });
+
+  it('says in development to remove a core.routes.disable that turns nothing on', function (): void {
+    $logged = bootRouterWithRoutes(['disable' => ['author_archive' => true], 'enable' => []], dev: true);
+
+    expect($logged)->toContain("'routes' => ['enable' => []]");
+  });
+
+  it('does not warn in production about core.routes.disable', function (): void {
+    expect(bootRouterWithRoutes(['disable' => ['feed' => false]], dev: false))->toBe('');
+  });
+
+  it('warns in development about a type core.routes.enable lists that is not a route', function (): void {
+    $logged = bootRouterWithRoutes(['enable' => ['feed', 'categories', true]], dev: true);
+
+    expect($logged)->toContain('`core.routes.enable` turns nothing on for `categories`, `true`')
+      ->toContain('search, author_archive, tag_archive, category_archive, date_archive, feed')
+      ->not->toContain('`feed`');
+  });
+
+  it('warns about no route config that Fern reads', function (): void {
+    expect(bootRouterWithRoutes(['enable' => ['search', 'feed']], dev: true))->toBe('');
   });
 
   it('answers each archive turned off by default with a 404, without querying its posts', function (string $type): void {
@@ -660,11 +737,11 @@ describe('routes turned off', function (): void {
       ->and($GLOBALS['wp']->query_vars)->toBe(['feed' => 'feed', 'error' => '404']);
   });
 
-  it('serves a feed turned on by false', function (): void {
+  it('serves a feed that core.routes.enable lists', function (): void {
     $this->routerRoot = makeRouterRoot();
     Config::getInstance()->setConfig([
       'root' => $this->routerRoot,
-      'core' => ['routes' => ['disable' => ['feed' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+      'core' => ['routes' => ['enable' => ['feed']], 'cache_dir' => $this->routerRoot . '/cache'],
     ]);
     $hooks = bootRouterHooks(new RouterFakeRequest(['feed' => true]));
     $query = new RouterFakePostsQuery(feed: true);
@@ -700,11 +777,11 @@ describe('routes turned off', function (): void {
       ->and(has_action('wp_head', 'feed_links_extra'))->toBeFalse();
   });
 
-  it('keeps the feed links of the head when feeds are turned on by false', function (): void {
+  it('keeps the feed links of the head when core.routes.enable lists feed', function (): void {
     $this->routerRoot = makeRouterRoot();
     Config::getInstance()->setConfig([
       'root' => $this->routerRoot,
-      'core' => ['routes' => ['disable' => ['feed' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+      'core' => ['routes' => ['enable' => ['feed']], 'cache_dir' => $this->routerRoot . '/cache'],
     ]);
     FernTest::setCurrentRequest(new RouterFakeRequest());
     add_action('wp_head', 'feed_links', 2);
@@ -716,6 +793,13 @@ describe('routes turned off', function (): void {
 
     expect(has_action('wp_head', 'feed_links'))->toBe(2)
       ->and(has_action('wp_head', 'feed_links_extra'))->toBe(3);
+  });
+
+  it('hands back what an earlier posts_pre_query filter returned on a route turned on, even false', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest());
+
+    expect($hooks['posts_pre_query'](false, new RouterFakePostsQuery()))->toBeFalse();
   });
 
   it('leaves the other queries of a search turned off alone', function (): void {
@@ -956,11 +1040,11 @@ describe('should404 branches', function (): void {
     expect(true)->toBeTrue();
   });
 
-  it('does not 404 on a tag archive when tag_archive is disabled in config', function (): void {
+  it('does not 404 on a tag archive that core.routes.enable lists', function (): void {
     $root = makeRouterRoot();
     Config::getInstance()->setConfig([
       'root' => $root,
-      'core' => ['routes' => ['disable' => ['tag_archive' => false]], 'cache_dir' => $root . '/cache'],
+      'core' => ['routes' => ['enable' => ['tag_archive']], 'cache_dir' => $root . '/cache'],
     ]);
     $this->routerRoot = $root;
     writeRouterController($root, 'TagView', 'page');
@@ -975,7 +1059,7 @@ describe('should404 branches', function (): void {
 
     $router = makeRouter();
 
-    expect($router->getConfig())->toBe(['disable' => ['tag_archive' => false]]);
+    expect($router->getConfig())->toBe(['enable' => ['tag_archive']]);
 
     expect(fn (): mixed => $router->resolve())
       ->toThrow(RouterException::class, 'Controller handle method must return a Reply object');

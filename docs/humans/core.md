@@ -18,10 +18,7 @@ Fern::defineConfig([
     'rendering_engine' => new \App\Services\Astro\Astro(),
     'core' => [
         'routes' => [
-            'disable' => [
-                'author_archive' => true,
-                'feed' => true,
-            ],
+            'enable' => ['category_archive'],
         ],
     ],
     'theme' => [
@@ -59,14 +56,8 @@ Fern::defineConfig([
     'rendering_engine' => new \App\Services\Astro\Astro(),
     'core' => [
         'routes' => [
-            'disable' => [
-                'author_archive' => true,
-                'tag_archive' => true,
-                'category_archive' => true,
-                'date_archive' => true,
-                'feed' => true,
-                'search' => true,
-            ],
+            // The other route types (search, author_archive, tag_archive, date_archive) answer 404.
+            'enable' => ['category_archive', 'feed'],
         ],
     ],
     'theme' => [
@@ -97,7 +88,7 @@ Fern::defineConfig([
 - After configuration, it calls `\App\App::boot()` automatically
 - The `root` key is required; all other keys are optional
 - `mailer.encryption`: without it, PHPMailer switches to TLS (STARTTLS) when the SMTP server offers it; `tls` or `ssl` force encryption; `none` sends in clear and makes `username` and `password` optional, for a local SMTP like Mailpit or MailHog (`'mailer' => ['from_name' => 'My Site', 'from_address' => 'noreply@example.com', 'host' => 'mailpit', 'port' => 1025, 'encryption' => 'none']`). A server that offers STARTTLS with a self-signed certificate needs `none` or a valid certificate
-- `core.routes.disable` turns routes off: `search`, `author_archive`, `tag_archive`, `category_archive`, `date_archive` and `feed`. Each one is off unless its key is `false` (`'disable' => ['feed' => false]` keeps the feeds). A route that is off answers 404 (the `_404` controller) before WordPress queries its posts. A feed that is off answers the 404 page instead of a feed, and WordPress prints no feed link (`feed_links`, `feed_links_extra`) in `wp_head`
+- `core.routes.enable` lists the WordPress routes the site answers; see [Routes](#routes)
 - `core.cache_dir` sets the folder of the files Fern generates (routes cache, `includes.php`, `blocks-manifest.php`); by default `wp-content/cache/fern/<hash of the root>/`, created when missing. See [CLI](./cli.md#ferncachewarm) for `wp fern:cache:warm`
 - `core.images.settings.jpeg_quality` (an integer from 0 to 100) sets the quality of the JPEG files WordPress generates (thumbnails and other sizes): `'core' => ['images' => ['settings' => ['jpeg_quality' => 90]]]`. Without it, WordPress decides: 82 by default, or what a `wp_editor_set_quality` or `jpeg_quality` filter returns. Fern 2.x forced 100: set `100` to keep that quality
 
@@ -224,7 +215,7 @@ Gets a configuration value using dot notation.
 **Parameters:**
 | Name | Type | Required | Description |
 |------|------|----------|-------------|
-| `$key` | `string` | Yes | Dot notation key (e.g., 'core.routes.disable.search') |
+| `$key` | `string` | Yes | Dot notation key (e.g., 'core.routes.enable') |
 | `$default` | `mixed` | No | Default value if key doesn't exist |
 
 **Returns:** `mixed` - The configuration value or default
@@ -237,7 +228,7 @@ use Fern\Core\Config;
 $engine = Config::get('rendering_engine');
 
 // Get nested value with dot notation
-$searchDisabled = Config::get('core.routes.disable.search', false);
+$enabledRoutes = Config::get('core.routes.enable', []);
 
 // Get with default
 $timeout = Config::get('api.timeout', 30);
@@ -337,6 +328,34 @@ Filters::on('fern:core:config', function(array $config): array {
     return $config;
 });
 ```
+
+---
+
+### Routes
+
+`core.routes.enable` lists the WordPress routes the site answers. A route type it does not list answers 404 (your `_404` controller), before WordPress queries its posts: no SQL on the posts.
+
+| Type | Requests | Default |
+|------|----------|---------|
+| `search` | Search results (`?s=`, `/search/…/`) | Off (404) |
+| `author_archive` | Author archives (`/author/…/`) | Off (404) |
+| `tag_archive` | Tag archives (`/tag/…/`) | Off (404) |
+| `category_archive` | Category archives (`/category/…/`) | Off (404) |
+| `date_archive` | Year, month and day archives (`/2024/`, `/2024/05/`) | Off (404) |
+| `feed` | Every feed: RSS, Atom, comments, per archive (`/feed/`, `/category/…/feed/`) | Off (404) |
+
+```php
+'core' => [
+    'routes' => [
+        'enable' => ['category_archive', 'feed'],
+    ],
+],
+```
+
+- A feed that is off answers the 404 page instead of a feed, and WordPress prints no feed link (`feed_links`, `feed_links_extra`) in `wp_head`. Remove the links your own templates print to it.
+- Admin lists (searching the posts in the admin) and actions are not routes: they are never turned off.
+- Attachment pages always answer 404, whatever the config.
+- Fern 2's `core.routes.disable` is no longer read. While it is in the config, each page logs a warning in development with the `enable` list that replaces it. An entry of `enable` that is not one of the types above turns nothing on, and logs a warning in development too.
 
 ---
 
