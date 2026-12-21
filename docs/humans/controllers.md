@@ -584,6 +584,11 @@ public function getUserCategoryData(Request $request): Reply {
 | `key` | `string\|null` | `null` | Custom cache key (auto-generated if null) |
 | `varyBy` | `array<string>` | `[]` | Action args to vary the cache by. Empty: one cached reply per user. Set: one reply per combination of those args, shared by every user |
 
+**What is cached:**
+- Only a 2xx reply is kept. A 3xx, 4xx or 5xx reply (a missing or invalid arg, an error) is sent but never cached, so the next call runs the action again.
+- The `Set-Cookie` header is never stored: the visitor the action ran for gets the cookie, a reply replayed from the cache never carries one.
+- The `varyBy` values are compared by their JSON: `"7"` and `7`, `[1]` and `""` are different entries. An arg that cannot be written as JSON (invalid UTF-8 in a form field) runs the action without the cache.
+
 ### Combining Attributes
 
 Stack multiple attributes for comprehensive security:

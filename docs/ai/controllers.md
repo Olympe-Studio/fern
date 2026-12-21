@@ -80,6 +80,7 @@ notes: Returns 403 if missing caps
 sig: `#[CacheReply(int $ttl=3600, ?str $key=null, arr $varyBy=[])]`
 desc: Cache action response
 params: ttl:int:opt:seconds|key:str:opt:cache key|varyBy:arr:opt:action args to vary by (empty: one reply per user, set: shared by every user). Runs after nonce, capability and can_run checks
+notes: Only 2xx replies are cached. Set-Cookie is never stored nor replayed. varyBy values keyed by sha256 of their JSON ("7" and 7 differ); an arg JSON cannot encode runs uncached
 ex: `#[CacheReply(ttl:1800,varyBy:['user_id'])]`
 
 # Combining

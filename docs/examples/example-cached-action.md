@@ -441,10 +441,10 @@ Cache::flush();
 
 Cache keys are auto-generated based on:
 1. Action name
-2. Controller class
-3. `varyBy` parameters when specified, otherwise the current user ID
+2. Controller class (or the `key` argument instead of both)
+3. `varyBy` parameters when specified (the SHA-256 of their JSON, so two different sets of values never share a key), otherwise the current user ID
 
-Example generated key: `fern_action_cache_DashboardController_getUserStats_user_id_42`
+Example generated keys: `fern:action:cache:App\Controllers\DashboardController:getUserStats:<sha256 of {"user_id":42}>`, `fern:action:cache:App\Controllers\DashboardController:getStats:user:7`
 
 ## Performance Considerations
 
@@ -464,7 +464,8 @@ Example generated key: `fern_action_cache_DashboardController_getUserStats_user_
 
 ## Key Points
 
-- `#[CacheReply]` caches the entire Reply object
+- `#[CacheReply]` caches the entire Reply object, without its `Set-Cookie` header
+- Only a 2xx reply is cached: the 400 of `getUserStats` without `user_id` is sent, never stored
 - TTL is in seconds
 - `varyBy` creates separate caches for parameter combinations
 - Caches are stored using WordPress transients by default

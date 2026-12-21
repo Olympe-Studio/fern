@@ -6,7 +6,9 @@ use Fern\Core\Services\Actions\Attributes\CacheHandler;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
 use Fern\Core\Fern;
 use Fern\Core\Services\HTTP\Reply;
+use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\Cache;
+use Fern\Core\Utils\Types;
 use Tests\Fixtures\FakeRequest;
 
 class CacheHandlerController {
@@ -24,6 +26,28 @@ class CacheHandlerController {
     $this->calls++;
 
     return (new Reply(200, ['count' => $this->calls]))->hijack();
+  }
+
+  #[CacheReply(ttl: 600, varyBy: ['a', 'b'])]
+  public function pair(): Reply {
+    $this->calls++;
+
+    return (new Reply(200, ['count' => $this->calls]))->hijack();
+  }
+
+  #[CacheReply(ttl: 600, varyBy: ['id'])]
+  public function status(Request $request, Action $action): Reply {
+    $this->calls++;
+
+    return (new Reply(Types::getSafeInt($action->get('status')), ['count' => $this->calls]))->hijack();
+  }
+
+  #[CacheReply(ttl: 600, varyBy: ['id'])]
+  public function cookie(Request $request, Action $action): Reply {
+    $this->calls++;
+    $headers = [Types::getSafeString($action->get('header')) => 'sid=' . $this->calls . '; HttpOnly', 'X-Kept' => 'yes'];
+
+    return (new Reply(200, ['count' => $this->calls], null, $headers))->hijack();
   }
 
   #[CacheReply(key: 'fixed:key')]
@@ -82,14 +106,15 @@ describe('cache miss', function (): void {
       ->and(Cache::get($key)['status'])->toBe(200);
   });
 
-  it('varies the cache key by the configured action parameters', function (): void {
+  it('varies the cached reply by the configured action parameters', function (): void {
     $controller = new CacheHandlerController();
 
     invokeCached($controller, ['action' => 'varied', 'args' => ['id' => '7']]);
+    invokeCached($controller, ['action' => 'varied', 'args' => ['id' => '7']]);
+    $other = invokeCached($controller, ['action' => 'varied', 'args' => ['id' => '8']]);
 
-    $key = 'fern:action:cache:' . CacheHandlerController::class . ':varied:7';
-
-    expect(Cache::get($key))->toBeArray();
+    expect($controller->calls)->toBe(2)
+      ->and($other->getBody())->toBe(['count' => 2]);
   });
 
   it('uses an explicit cache key when one is provided', function (): void {
@@ -109,6 +134,71 @@ describe('cache miss', function (): void {
       ->and($controller->calls)->toBe(1)
       ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
   });
+});
+
+describe('cache key', function (): void {
+  it('keeps an array arg and an empty string apart', function (): void {
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'varied', 'args' => ['id' => [1]]]);
+    invokeCached($controller, ['action' => 'varied', 'args' => ['id' => '']]);
+
+    expect($controller->calls)->toBe(2);
+  });
+
+  it('keeps args apart when a separator moves from one to the next', function (): void {
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'pair', 'args' => ['a' => 'a:b', 'b' => 'c']]);
+    invokeCached($controller, ['action' => 'pair', 'args' => ['a' => 'a', 'b' => 'b:c']]);
+
+    expect($controller->calls)->toBe(2);
+  });
+
+  it('runs the action uncached when an arg cannot be written as JSON', function (): void {
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'varied', 'args' => ['id' => "\xB1\x31"]]);
+    $reply = invokeCached($controller, ['action' => 'varied', 'args' => ['id' => "\xB1\x31"]]);
+
+    expect($reply->getBody())->toBe(['count' => 2])
+      ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
+  });
+});
+
+describe('what is stored', function (): void {
+  it('does not keep a reply that is not a 2xx', function (int $status): void {
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'status', 'args' => ['id' => 1, 'status' => $status]]);
+    $reply = invokeCached($controller, ['action' => 'status', 'args' => ['id' => 1, 'status' => 200]]);
+
+    expect($reply->toArray()['status'])->toBe(200)
+      ->and($controller->calls)->toBe(2);
+  })->with([301, 400, 404, 500, 503]);
+
+  it('keeps a 2xx reply', function (int $status): void {
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'status', 'args' => ['id' => 1, 'status' => $status]]);
+    $reply = invokeCached($controller, ['action' => 'status', 'args' => ['id' => 1, 'status' => 500]]);
+
+    expect($reply->toArray()['status'])->toBe($status)
+      ->and($controller->calls)->toBe(1);
+  })->with([200, 201, 204]);
+});
+
+describe('cookies', function (): void {
+  it('sends Set-Cookie to the visitor the action ran for, never to the one it is replayed to', function (string $header): void {
+    $controller = new CacheHandlerController();
+
+    $live = invokeCached($controller, ['action' => 'cookie', 'args' => ['id' => 1, 'header' => $header]]);
+    $replayed = invokeCached($controller, ['action' => 'cookie', 'args' => ['id' => 1, 'header' => $header]]);
+
+    expect($live->getHeaders())->toBe([$header => 'sid=1; HttpOnly', 'X-Kept' => 'yes'])
+      ->and($controller->calls)->toBe(1)
+      ->and($replayed->getHeaders())->toBe(['X-Kept' => 'yes']);
+  })->with(['Set-Cookie', 'set-cookie', 'SET-COOKIE']);
 });
 
 describe('cache hit', function (): void {
@@ -134,6 +224,30 @@ describe('cache hit', function (): void {
     invokeCached($controller, ['action' => 'build']);
 
     expect($controller->calls)->toBe(2);
+  });
+
+  it('runs the action rather than replay a stored reply that is not a 2xx', function (): void {
+    $controller = new CacheHandlerController();
+
+    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build:user:5';
+    Cache::set($key, (new Reply(404, ['from' => 'cache']))->hijack()->toArray());
+
+    $reply = invokeCached($controller, ['action' => 'build']);
+
+    expect($reply->toArray()['status'])->toBe(200)
+      ->and($controller->calls)->toBe(1);
+  });
+
+  it('drops Set-Cookie from a stored reply before replaying it', function (): void {
+    $controller = new CacheHandlerController();
+
+    $key = 'fern:action:cache:' . CacheHandlerController::class . ':build:user:5';
+    Cache::set($key, (new Reply(200, ['from' => 'cache'], null, ['Set-Cookie' => 'sid=1', 'X-Kept' => 'yes']))->hijack()->toArray());
+
+    $reply = invokeCached($controller, ['action' => 'build']);
+
+    expect($reply->getBody())->toBe(['from' => 'cache'])
+      ->and($reply->getHeaders())->toBe(['X-Kept' => 'yes']);
   });
 
   it('falls back to executing the action when the cached payload is not a stored reply', function (): void {
