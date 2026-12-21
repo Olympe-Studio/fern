@@ -6,6 +6,7 @@ namespace Fern\Core\Services\Controller;
 
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Logger\Logger;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\GeneratedFiles;
 use Fern\Core\Utils\Types;
@@ -91,6 +92,11 @@ class ControllerResolver extends Singleton {
    */
   private array $dependencies = [];
 
+  /**
+   * @var array<int, string> Wiring mistakes the last scan of the controllers folder found
+   */
+  private array $diagnostics = [];
+
   public function __construct() {
     parent::__construct();
 
@@ -151,7 +157,7 @@ class ControllerResolver extends Singleton {
     }
 
     // Only perform expensive file checking in development
-    $controllerDir = Fern::getRoot() . '/App/Controllers';
+    $controllerDir = self::controllersDir();
     if (!is_dir($controllerDir)) {
       return true; // No controllers directory, cache is valid
     }
@@ -181,6 +187,13 @@ class ControllerResolver extends Singleton {
   }
 
   /**
+   * The folder Fern scans for controllers: `App/Controllers` under the root of the theme.
+   */
+  public static function controllersDir(): string {
+    return Fern::getRoot() . '/App/Controllers';
+  }
+
+  /**
    * Framework files whose change invalidates the routes cache in development.
    *
    * @return array<int, string>
@@ -195,9 +208,10 @@ class ControllerResolver extends Singleton {
   private function scanAndCacheControllers(): void {
     self::$controllerRegistry = [];
     $this->dependencies = [];
+    $this->diagnostics = [];
 
     // Scan controller files directly from filesystem
-    $controllerDir = Fern::getRoot() . '/App/Controllers';
+    $controllerDir = self::controllersDir();
     if (!is_dir($controllerDir)) {
       return; // No controllers directory
     }
@@ -214,6 +228,32 @@ class ControllerResolver extends Singleton {
         $this->dependencies[$file->getPathname()] = (int) $file->getMTime();
       } elseif ($file->getExtension() === 'php') {
         $this->processControllerFile($file->getPathname());
+      }
+    }
+
+    $this->findSharedHandles();
+
+    if (Fern::isDev()) {
+      foreach ($this->diagnostics as $diagnostic) {
+        Logger::warning($diagnostic);
+      }
+    }
+  }
+
+  /**
+   * Notes the handles that several scanned controllers of the same type declare: only one of them gets the requests.
+   */
+  private function findSharedHandles(): void {
+    $byRoute = [];
+
+    foreach (self::$controllerRegistry as $className => $info) {
+      $byRoute["{$info['type']} {$info['handle']}"][] = "{$className} ({$info['file_path']})";
+    }
+
+    foreach ($byRoute as $route => $controllers) {
+      if (count($controllers) > 1) {
+        $handle = explode(' ', $route, 2)[1];
+        $this->diagnostics[] = 'Controllers ' . implode(' and ', $controllers) . " declare the same handle `{$handle}`: Fern routes it to one of them only. Give each controller its own handle.";
       }
     }
   }
@@ -251,7 +291,24 @@ class ControllerResolver extends Singleton {
     // Process the class if it exists
     if (class_exists($className)) {
       $this->processClassWithActions($className);
+    } elseif (!trait_exists($className, false) && !interface_exists($className, false)) {
+      $declared = $this->classesDeclaredIn($filePath);
+      $this->diagnostics[] = "{$filePath} declares " . ($declared === [] ? 'no class' : implode(', ', $declared)) . ", not {$className}: Fern looks for the class named after its file and skips this file. Rename the class or the file.";
     }
+  }
+
+  /**
+   * The classes a file declares, to name them when none is named after the file.
+   *
+   * @return array<int, string>
+   */
+  private function classesDeclaredIn(string $filePath): array {
+    $path = (string) realpath($filePath);
+
+    return array_values(array_filter(
+      get_declared_classes(),
+      static fn (string $className): bool => (new ReflectionClass($className))->getFileName() === $path,
+    ));
   }
 
   /**
@@ -259,7 +316,7 @@ class ControllerResolver extends Singleton {
    */
   private function extractClassNameFromFile(string $filePath): string {
     // Convert file path to namespace
-    $relativePath = str_replace(Fern::getRoot() . '/App/Controllers/', '', $filePath);
+    $relativePath = str_replace(self::controllersDir() . '/', '', $filePath);
     $relativePath = str_replace('.php', '', $relativePath);
 
     // Handle subdirectories (e.g., MyAccount/DashboardController.php)
@@ -285,6 +342,13 @@ class ControllerResolver extends Singleton {
 
     // Early return if not a Controller
     if (!$reflection->implementsInterface(Controller::class)) {
+      // A base class the controllers share is not a mistake.
+      if ($reflection->isAbstract()) {
+        return;
+      }
+
+      $this->diagnostics[] = "{$className} ({$reflection->getFileName()}) does not implement " . Controller::class . ': Fern does not route it. Implement the interface, or move the class out of ' . self::controllersDir() . '.';
+
       return;
     }
 
@@ -406,6 +470,19 @@ class ControllerResolver extends Singleton {
     $this->scanAndCacheControllers();
 
     return $this->generateCacheFile();
+  }
+
+  /**
+   * Scans the controllers folder again without writing the routes cache, for `wp fern:routes`: the registry then lists
+   * the controllers the code declares.
+   *
+   * @return array<int, string> The wiring mistakes found: a class that does not implement Controller, a file whose
+   *                            class is not named after it, a handle several controllers declare
+   */
+  public function diagnose(): array {
+    $this->scanAndCacheControllers();
+
+    return $this->diagnostics;
   }
 
   /**
@@ -594,7 +671,7 @@ PHP;
     $relative = str_replace('App\\Controllers\\', '', $className);
     $relative = str_replace('\\', '/', $relative);
 
-    return Fern::getRoot() . '/App/Controllers/' . $relative . '.php';
+    return self::controllersDir() . '/' . $relative . '.php';
   }
 
   /**
@@ -830,7 +907,7 @@ PHP;
     $default = $this->controllers[self::TYPE_DEFAULT];
 
     if ($default === null) {
-      throw new ControllerRegistration('No default controller registered. Please register a default controller in  /App/Controller with handle set to `_default`.');
+      throw new ControllerRegistration('No default controller registered: add a controller with the `_default` handle in ' . self::controllersDir() . '.');
     }
 
     // Optimize controller loading: only check class existence in development

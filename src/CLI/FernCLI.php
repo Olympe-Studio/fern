@@ -10,6 +10,7 @@ class FernCLI {
     WP_CLI::add_command('fern:controller', FernControllerCommand::class);
     WP_CLI::add_command('fern:cache:warm', [new FernCacheCommand(), 'warm']);
     WP_CLI::add_command('fern:cache:clear', [new FernCacheCommand(), 'clear']);
+    WP_CLI::add_command('fern:routes', [new FernRoutesCommand(), 'list']);
   }
 
   /**

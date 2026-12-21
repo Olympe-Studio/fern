@@ -4,7 +4,7 @@
 
 ## Overview
 
-Fern provides WP-CLI commands for generating boilerplate code and for the files Fern generates (routes cache, `includes.php`). These commands are available when running WP-CLI in your WordPress installation.
+Fern provides WP-CLI commands for generating boilerplate code, for listing the routes, and for the files Fern generates (routes cache, `includes.php`). These commands are available when running WP-CLI in your WordPress installation.
 
 ## Prerequisites
 
@@ -36,6 +36,32 @@ wp fern:controller create <name> <handle> [--subdir=<subdir>] [--create-page] [-
 | `--subdir=<subdir>` | Place controller in a subdirectory of `App/Controllers/` |
 | `--create-page` | When handle is `page`, automatically create a WordPress page |
 | `--light` | Use minimal template without example actions |
+
+### fern:routes
+
+Lists each handle with its type (`view`, `admin`, `default`, `_404`), the controller that answers it and the actions the controller exposes, then warns about the wiring mistakes of the controllers folder.
+
+```bash
+wp fern:routes
+```
+
+```
+3 controllers in /var/www/theme/App/Controllers:
+Handle    Type     Controller                          Actions
+_404      _404     App\Controllers\NotFoundController  -
+_default  default  App\Controllers\DefaultController   -
+product   view     App\Controllers\ProductController   addToCart, getReviews
+Warning: App\Controllers\Helpers (/var/www/theme/App/Controllers/Helpers.php) does not implement Fern\Core\Services\Controller\Controller: Fern does not route it. Implement the interface, or move the class out of /var/www/theme/App/Controllers.
+```
+
+The command rescans `App/Controllers`, so it shows the code as it is, even when the routes cache is out of date. It warns, in production too, when:
+
+- a class of the folder does not implement `Controller` (abstract classes and traits kept next to the controllers are fine);
+- a file's class is not named after the file (`HomeController.php` must declare `App\Controllers\HomeController`): Fern skips that file;
+- two controllers of the same type declare the same handle: only one of them gets the requests;
+- no controller has the `_default` handle.
+
+In development, Fern also logs the first three as warnings each time it rescans the controllers (after a controller file changes). A controller without a public static `$handle`, or one that does not extend `Singleton`, stops the command with an error.
 
 ### fern:cache:warm
 
@@ -298,6 +324,13 @@ wp fern:controller create Reports my-reports --subdir=Admin
 ```bash
 # Use light template for minimal boilerplate
 wp fern:controller create Test product --light
+```
+
+### Checking the Routes
+
+```bash
+# Which controller answers which handle, with its actions, and the wiring mistakes
+wp fern:routes
 ```
 
 ### Deploying

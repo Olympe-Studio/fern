@@ -794,9 +794,9 @@ private function getRelatedProducts(array $product): array {
 **Problem:** Controller isn't handling expected requests
 
 **Solutions:**
-1. Check `$handle` matches exactly (case-sensitive)
-2. Verify the page/post exists
-3. Check for conflicting controllers with same handle
+1. Run `wp fern:routes`: it lists each handle with its controller, and warns about a class that does not implement `Controller`, a file whose class is not named after it, and a handle two controllers declare. In development, Fern logs the same warnings when it rescans the controllers.
+2. Check `$handle` matches exactly (case-sensitive)
+3. Verify the page/post exists
 4. In production, run `wp fern:cache:warm` after deploying controllers, before PHP-FPM restarts
 
 ### Action Not Found

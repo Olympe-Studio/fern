@@ -520,14 +520,16 @@ describe('resolution by handle and type', function (): void {
     expect($resolver->resolve('view', 'does-not-exist'))->toBeNull();
   });
 
-  it('throws when no default controller is registered', function (): void {
+  it('throws when no default controller is registered, naming the folder it scanned', function (): void {
     $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
 
     $resolver = makeResolver();
 
     expect(fn (): mixed => $resolver->getDefaultController())
-      ->toThrow(ControllerRegistration::class, 'No default controller registered');
+      ->toThrow(ControllerRegistration::class, 'No default controller registered')
+      ->and(fn (): mixed => $resolver->getDefaultController())
+      ->toThrow(ControllerRegistration::class, "`_default` handle in {$this->resolverRoot}/App/Controllers.");
   });
 
   it('has no 404 controller to offer when none is registered', function (): void {
@@ -1352,5 +1354,96 @@ describe('action attributes on the development scan', function (): void {
     $class = writeAttributedController($this->resolverRoot, 'UnimportedProd', "#[Nonce('save')]");
 
     expect(makeResolver()->hasAction($class, 'guarded'))->toBeTrue();
+  });
+});
+
+describe('wiring diagnostics of the controllers folder', function (): void {
+  /**
+   * What the Logger wrote so far (its folder depends on WP_DEBUG_LOG, which another test file may define).
+   */
+  function resolverLog(): string {
+    $path = \Fern\Core\Logger\Logger::getLogFilePath();
+
+    return is_file($path) ? (string) file_get_contents($path) : '';
+  }
+
+  /**
+   * Writes a PHP file under App/Controllers with the given body after the namespace line, and returns its path.
+   */
+  function writeControllersFolderFile(string $root, string $fileName, string $body): string {
+    $path = $root . '/App/Controllers/' . $fileName . '.php';
+    file_put_contents($path, "<?php declare(strict_types=1);\nnamespace App\\Controllers;\n{$body}\n");
+
+    return $path;
+  }
+
+  beforeEach(function (): void {
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
+  });
+
+  it('warns in development about a class of the folder that does not implement Controller, naming it and its file', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $class = 'NotWired' . substr(md5(uniqid('', true)), 0, 8);
+    $path = writeControllersFolderFile($this->resolverRoot, $class, "class {$class} extends \\Fern\\Core\\Factory\\Singleton {\n  public static string \$handle = 'not-wired';\n}");
+
+    makeResolver();
+
+    expect(resolverLog())->toContain("WARNING]: App\\Controllers\\{$class} ({$path}) does not implement");
+  });
+
+  it('says nothing about an abstract class or a trait kept next to the controllers', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    writeControllersFolderFile($this->resolverRoot, 'BaseShared' . $suffix, "abstract class BaseShared{$suffix} extends \\Fern\\Core\\Factory\\Singleton {}");
+    writeControllersFolderFile($this->resolverRoot, 'SharedActions' . $suffix, "trait SharedActions{$suffix} {\n  public function shared(): int { return 1; }\n}");
+
+    makeResolver();
+
+    expect(resolverLog())->not->toContain($suffix);
+  });
+
+  it('warns in development when two controllers declare the same handle, naming both and their files', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    $first = writeControllerFile($this->resolverRoot, 'TwinA' . $suffix, 'twin');
+    $second = writeControllerFile($this->resolverRoot, 'TwinB' . $suffix, 'twin');
+    writeControllerFile($this->resolverRoot, 'Single' . $suffix, 'single');
+    $folder = $this->resolverRoot . '/App/Controllers/';
+
+    makeResolver();
+    $warnings = array_values(array_filter(explode(PHP_EOL, resolverLog()), fn (string $line): bool => str_contains($line, $suffix)));
+
+    expect($warnings)->toHaveCount(1)
+      ->and($warnings[0])->toContain('`twin`')
+      ->toContain("{$first} ({$folder}TwinA{$suffix}.php)")
+      ->toContain("{$second} ({$folder}TwinB{$suffix}.php)");
+  });
+
+  it('warns in development when the class of a file is not named after it, naming the class and the file', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    $path = writeControllersFolderFile($this->resolverRoot, 'Home' . $suffix, "class HomePage{$suffix} extends \\Fern\\Core\\Factory\\Singleton implements \\Fern\\Core\\Services\\Controller\\Controller {\n  public static string \$handle = 'home';\n  public function handle(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { return new \\Fern\\Core\\Services\\HTTP\\Reply(200, ''); }\n}");
+    $empty = writeControllersFolderFile($this->resolverRoot, 'Helpers' . $suffix, 'function helper' . $suffix . '(): void {}');
+
+    makeResolver();
+
+    expect(resolverLog())->toContain("WARNING]: {$path} declares App\\Controllers\\HomePage{$suffix}, not App\\Controllers\\Home{$suffix}")
+      ->toContain("WARNING]: {$empty} declares no class, not App\\Controllers\\Helpers{$suffix}");
+  });
+
+  it('says nothing in production', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    $class = 'NotWiredProd' . substr(md5(uniqid('', true)), 0, 8);
+    writeControllersFolderFile($this->resolverRoot, $class, "class {$class} {}");
+
+    makeResolver();
+
+    expect(resolverLog())->not->toContain($class);
   });
 });

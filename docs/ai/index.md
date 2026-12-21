@@ -62,6 +62,7 @@
   - `--subdir=X` - subdirectory
   - `--create-page` - create WP page
   - `--light` - minimal template
+- `wp fern:routes` - list handle -> controller -> actions, warn about wiring mistakes
 - `wp fern:cache:warm` - write routes cache + includes.php (run at deploy, before PHP-FPM restart)
 - `wp fern:cache:clear` - delete them
 
