@@ -472,9 +472,11 @@ class Router extends Singleton {
       }
 
       // Check if action exists using the enhanced resolver first
-      if (!$this->controllerResolver->hasAction($ctr, $name) || !$this->canRunAction($name, $controller)) {
+      if (!$this->controllerResolver->hasAction($ctr, $name)) {
         throw new ActionNotFoundException("Action {$name} not found.");
       }
+
+      $this->attributeManager->validateMethod($controller, $name, $this->request);
 
       $reflection = new ReflectionMethod($controller, $name);
 
@@ -485,7 +487,7 @@ class Router extends Singleton {
       $canRun = Types::getSafeBool(Filters::apply('fern:core:action:can_run', true, $action, $controller));
 
       if (!$canRun) {
-        throw new ActionNotFoundException("Action {$name} not found.");
+        throw new ActionNotFoundException("Action {$name} refused by the fern:core:action:can_run filter.", reason: 'refused_by_filter');
       }
 
       $reply = (new CacheHandler())->invoke($reflection, $controller, $this->request, $action);
@@ -493,10 +495,16 @@ class Router extends Singleton {
       if ($reply instanceof Reply) {
         $reply->send();
       }
-    } catch (ActionNotFoundException) {
+    } catch (ActionNotFoundException $e) {
       // A client mistake, or a scanner probing action names: not a server error to log.
-      $reply = new Reply(404, 'Not Found', 'text/plain');
-      $reply->send();
+      $this->refuse(404, $e->reason, $e->getMessage(), $ctr, $action->getName());
+    } catch (AttributeValidationException $e) {
+      Logger::warning('Action attribute validation failed', [
+        'exception' => get_class($e),
+        'message' => $e->getMessage(),
+      ]);
+
+      $this->refuse(403, $e->reason, $e->getMessage(), $ctr, $action->getName());
     } catch (Throwable $e) {
       $errorId = $this->createErrorId('router_action');
       Logger::error('Router action execution failed', [
@@ -515,29 +523,48 @@ class Router extends Singleton {
   }
 
   /**
-   * Validates if an action can be executed and handles validation errors
+   * Answers an action that does not run: 404 when it cannot run on this controller, 403 when an attribute
+   * refuses it. In development the JSON body says why; in production the body is the bare status text.
    *
-   * @param string $name       The action name
-   * @param object $controller The controller instance
+   * @param int         $status  404 or 403
+   * @param string      $reason  The refusal code
+   * @param string      $message What failed
+   * @param string      $ctr     The resolved controller
+   * @param string|null $name    The action name
    */
-  private function canRunAction(string $name, object $controller): bool {
-    try {
-      $validation = $this->attributeManager->validateMethod(
-        $controller,
-        $name,
-        $this->request,
-      );
-    } catch (AttributeValidationException $e) {
-      // Hide the error from the user
-      Logger::warning('Action attribute validation failed', [
-        'exception' => get_class($e),
-        'message' => $e->getMessage(),
-      ]);
+  private function refuse(int $status, string $reason, string $message, string $ctr, ?string $name): void {
+    $reply = Fern::isDev()
+      ? new Reply($status, $this->refusalDetails($reason, $message, $ctr, $name))
+      : new Reply($status, $status === 403 ? 'Forbidden' : 'Not Found', 'text/plain');
 
-      return false;
+    $reply->send();
+  }
+
+  /**
+   * Why an action does not run, for the development reply: the reason code, the message,
+   * the resolved controller and its actions, and the controller that owns the action when it is another one.
+   *
+   * @return array<string, mixed>
+   */
+  private function refusalDetails(string $reason, string $message, string $ctr, ?string $name): array {
+    $body = [
+      'code' => $reason,
+      'message' => $message,
+      'action' => $name,
+      'controller' => $ctr,
+      'actions' => $this->controllerResolver->getControllerActions($ctr),
+    ];
+    $owner = $reason === 'unknown_action' && $name !== null && $name !== ''
+      ? $this->controllerResolver->findControllerWithAction($name)
+      : null;
+
+    if ($owner !== null && $owner !== $ctr) {
+      $body['code'] = 'wrong_controller';
+      $body['message'] = "Action {$name} belongs to {$owner}, not to {$ctr}, the controller of this page: call it from a page {$owner} renders.";
+      $body['owner'] = $owner;
     }
 
-    return ! ($validation !== true);
+    return $body;
   }
 
   /**

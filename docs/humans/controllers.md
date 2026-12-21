@@ -306,6 +306,32 @@ if (error) {
 }
 ```
 
+### When an Action Does Not Run
+
+| Status | When | `code` (development) |
+|--------|------|----------------------|
+| `404` | No public method of that name on the controller of the page | `unknown_action` |
+| `404` | The action belongs to another controller than the one of the page | `wrong_controller` |
+| `404` | The `fern:core:action:can_run` filter refused it | `refused_by_filter` |
+| `403` | `#[Nonce]`: nonce missing, invalid or expired | `invalid_nonce` |
+| `403` | `#[RequireCapabilities]`: a capability is missing | `missing_capability` |
+| `403` | An attribute names a class that does not exist | `unknown_attribute` |
+| `403` | Another attribute handler refused it | `attribute_refused` |
+
+In production the body is only `Not Found` or `Forbidden`. In development it is JSON that says why:
+
+```json
+{
+    "code": "invalid_nonce",
+    "message": "Validation failed for method App\\Controllers\\ContactController::submitContact - Nonce 'contact_form' missing: send wp_create_nonce('contact_form') as args._nonce (the third argument of callAction)",
+    "action": "submitContact",
+    "controller": "App\\Controllers\\ContactController",
+    "actions": ["submitContact"]
+}
+```
+
+`callAction()` puts `code` and `message` in `error`. A `wrong_controller` reply also gives the `owner` of the action. Refused attributes are logged as warnings with the same message.
+
 ### Action Traits
 
 Share actions across multiple controllers using traits:
@@ -758,7 +784,8 @@ private function getRelatedProducts(array $product): array {
 **Problem:** `callAction()` returns 404
 
 **Solutions:**
-1. Ensure method is `public` and non-static
+1. In development, read `error.code` and `error.message`: they say whether the action is unknown, belongs to another controller, or was refused by the `can_run` filter
+2. Ensure method is `public` and non-static
 2. Check method name matches action name exactly
 3. Verify controller is registered and handles current page
 4. Check for typos in action name
@@ -768,7 +795,8 @@ private function getRelatedProducts(array $product): array {
 **Problem:** Always getting 403 Forbidden
 
 **Solutions:**
-1. Ensure nonce name matches in both PHP and JS
+1. In development, `error.message` names the nonce expected and says whether it was missing or invalid
+2. Ensure nonce name matches in both PHP and JS
 2. Check nonce is passed to frontend in view data
 3. Verify nonce isn't expired (24-hour default)
 4. Ensure user is logged in if required

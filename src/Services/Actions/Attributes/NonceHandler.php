@@ -21,7 +21,7 @@ class NonceHandler implements AttributesHandler {
    * @param string                      $methodName The method name
    * @param Request                     $request    The current request
    *
-   * @return bool|string Returns true if the nonce is valid, or an error message
+   * @return bool|string Returns true if the nonce is valid, or why it is refused
    */
   public function handle(
     ReflectionAttribute $attribute,
@@ -36,9 +36,14 @@ class NonceHandler implements AttributesHandler {
     }
 
     $actionName = $instance->actionName;
-    $action = $request->getAction();
-    $isValid = wp_verify_nonce(Types::getSafeString($action->get('_nonce')), $actionName);
+    $nonce = Types::getSafeString($request->getAction()->get('_nonce'));
 
-    return $isValid !== false;
+    if (wp_verify_nonce($nonce, $actionName) !== false) {
+      return true;
+    }
+
+    $state = $nonce === '' ? 'missing' : 'invalid or expired';
+
+    return "Nonce '{$actionName}' {$state}: send wp_create_nonce('{$actionName}') as args._nonce (the third argument of callAction)";
   }
 }

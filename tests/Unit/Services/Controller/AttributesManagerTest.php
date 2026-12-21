@@ -57,6 +57,17 @@ class AlwaysFailingHandler implements AttributesHandler {
   }
 }
 
+class FalseHandler implements AttributesHandler {
+  public function handle(
+    ReflectionAttribute $attribute,
+    object $controller,
+    string $methodName,
+    Request $request,
+  ): bool|string {
+    return false;
+  }
+}
+
 class NonBoolHandler implements AttributesHandler {
   public function handle(
     ReflectionAttribute $attribute,
@@ -245,6 +256,37 @@ describe('validateMethod failure branches', function (): void {
 
     expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), 'missingMethod', new FakeRequest([])))
       ->toThrow(AttributeValidationException::class, 'Failed to validate method');
+  });
+});
+
+describe('refusal reasons', function (): void {
+  it('gives the reason of the refusing attribute', function (string $method, string $reason): void {
+    setManagerAction(['action' => 'x', 'args' => []]);
+    Functions\when('wp_verify_nonce')->justReturn(false);
+    Functions\when('current_user_can')->justReturn(false);
+    $manager = bootManagerWithDefaults();
+
+    try {
+      $manager->validateMethod(new AttributesManagerSubject(), $method, new FakeRequest([]));
+      $caught = null;
+    } catch (AttributeValidationException $e) {
+      $caught = $e->reason;
+    }
+
+    expect($caught)->toBe($reason);
+  })->with([
+    ['nonceGuarded', 'invalid_nonce'],
+    ['capabilityGuarded', 'missing_capability'],
+    ['unimportedNonce', 'unknown_attribute'],
+  ]);
+
+  it('names the attribute whose handler refused the action without a message', function (): void {
+    setManagerAction(['action' => 'x', 'args' => []]);
+    $manager = AttributesManager::getInstance();
+    $manager->register(AttributesManagerMarker::class, [new FalseHandler(), 'handle']);
+
+    expect(fn (): bool => $manager->validateMethod(new AttributesManagerSubject(), 'overridden', new FakeRequest([])))
+      ->toThrow(AttributeValidationException::class, '#[AttributesManagerMarker] refused the action');
   });
 });
 

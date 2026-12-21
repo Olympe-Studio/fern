@@ -174,7 +174,7 @@ if (status === 'error') {
         case 400:
             showValidationError(error.message);
             break;
-        case 403:
+        case 403: // refused by #[Nonce] or #[RequireCapabilities]
             showAccessDenied();
             break;
         case 408:

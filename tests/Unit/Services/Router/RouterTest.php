@@ -1569,7 +1569,7 @@ describe('cached actions', function (): void {
     $router = makeRouter();
 
     expect(fn (): mixed => invokeHandleActionRequest($router, $class))->toThrow(RouterHaltSend::class)
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(403);
   })->with([
     'cache declared first' => "#[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]",
     'capability declared first' => "#[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]",
@@ -1616,21 +1616,128 @@ describe('cached actions', function (): void {
   });
 });
 
-describe('canRunAction validation', function (): void {
-  it('returns false and swallows the exception when attribute validation fails', function (): void {
+/**
+ * Dispatches the action `$name` to a controller that declares `$extra`, and returns the reply sent
+ * (status, content type, body). `$dev` switches Fern's development mode for the call.
+ *
+ * @return array{status: int, type: string, body: mixed}
+ */
+function dispatchRefusal(object $test, string $controller, string $name, string $extra, bool $dev, array $args = []): array {
+  $test->routerRoot ??= makeRouterRoot();
+  $class = writeRouterController($test->routerRoot, $controller, strtolower($controller), [], $extra);
+
+  $request = new RouterFakeRequest(['action' => true, 'method' => 'POST', 'body' => ['action' => $name, 'args' => $args]]);
+  bindRouterRequest($request);
+  setRouterAction($request, $name);
+  (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, $dev);
+
+  guardUuidLeak();
+  AttributesManager::boot();
+  $capture = haltReplySend();
+
+  expect(fn (): mixed => invokeHandleActionRequest(makeRouter(), $class))->toThrow(RouterHaltSend::class);
+
+  return [
+    'status' => (new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply),
+    'type' => $capture->reply->getContentType(),
+    'body' => $capture->reply->getBody(),
+  ];
+}
+
+const REFUSAL_NONCE_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Nonce('save_settings')]\n  public function save(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+const REFUSAL_CAPABILITY_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]\n  public function purge(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+
+describe('action refusals in production', function (): void {
+  it('answers 403 Forbidden, without the reason, when the nonce is refused', function (): void {
+    Functions\when('wp_verify_nonce')->justReturn(false);
+
+    expect(dispatchRefusal($this, 'ProdNonceCtrl', 'save', REFUSAL_NONCE_ACTION, false))
+      ->toBe(['status' => 403, 'type' => 'text/plain', 'body' => 'Forbidden']);
+  });
+
+  it('answers 403 Forbidden when a capability is missing', function (): void {
+    Functions\when('current_user_can')->justReturn(false);
+
+    expect(dispatchRefusal($this, 'ProdCapabilityCtrl', 'purge', REFUSAL_CAPABILITY_ACTION, false))
+      ->toBe(['status' => 403, 'type' => 'text/plain', 'body' => 'Forbidden']);
+  });
+
+  it('answers 403 Forbidden when an attribute of the action names a class that does not exist', function (): void {
+    $extra = "  #[\\App\\Controllers\\Nonce('save_settings')]\n  public function save(): void {}\n";
+
+    expect(dispatchRefusal($this, 'ProdUnimportedCtrl', 'save', $extra, false))
+      ->toBe(['status' => 403, 'type' => 'text/plain', 'body' => 'Forbidden']);
+  });
+
+  it('answers 404 Not Found, without the list of actions, to an unknown action', function (): void {
+    expect(dispatchRefusal($this, 'ProdUnknownCtrl', 'ghost', REFUSAL_NONCE_ACTION, false))
+      ->toBe(['status' => 404, 'type' => 'text/plain', 'body' => 'Not Found']);
+  });
+});
+
+describe('action refusals in development', function (): void {
+  it('says the action is unknown, with the resolved controller and its actions', function (): void {
+    $reply = dispatchRefusal($this, 'DevUnknownCtrl', 'ghost', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['type'])->toBe('application/json')
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'unknown_action',
+        'action' => 'ghost',
+        'controller' => 'App\\Controllers\\DevUnknownCtrl',
+        'actions' => ['save'],
+      ]);
+  });
+
+  it('names the controller that owns an action called from another controller', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $class = writeRouterController($this->routerRoot, 'ValidatingCtrl', 'validating');
+    writeRouterController($this->routerRoot, 'DevOwnerCtrl', 'devowner', ['ownedAction']);
 
-    bindRouterRequest(new RouterFakeRequest());
+    $reply = dispatchRefusal($this, 'DevElsewhereCtrl', 'ownedAction', '', true);
 
-    $router = makeRouter();
-    /** @var object $controller */
-    $controller = $class::getInstance();
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'wrong_controller',
+        'controller' => 'App\\Controllers\\DevElsewhereCtrl',
+        'owner' => 'App\\Controllers\\DevOwnerCtrl',
+      ]);
+  });
 
-    $canRunAction = new ReflectionMethod(Router::class, 'canRunAction');
+  it('says the nonce is missing, which one, and where it is expected', function (): void {
+    Functions\when('wp_verify_nonce')->justReturn(false);
 
-    // A non-existent method makes AttributesManager::validateMethod() throw an
-    // AttributeValidationException, which canRunAction() must translate to false.
-    expect($canRunAction->invoke($router, 'ghostMethod', $controller))->toBeFalse();
+    $reply = dispatchRefusal($this, 'DevNonceCtrl', 'save', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(403)
+      ->and($reply['body'])->toMatchArray(['code' => 'invalid_nonce', 'controller' => 'App\\Controllers\\DevNonceCtrl', 'actions' => ['save']])
+      ->and($reply['body']['message'])->toContain("'save_settings'")->toContain('missing')->toContain('args._nonce');
+  });
+
+  it('says the nonce is invalid when one was sent', function (): void {
+    Functions\when('wp_verify_nonce')->justReturn(false);
+
+    $reply = dispatchRefusal($this, 'DevBadNonceCtrl', 'save', REFUSAL_NONCE_ACTION, true, ['_nonce' => 'stale']);
+
+    expect($reply['body']['code'])->toBe('invalid_nonce')
+      ->and($reply['body']['message'])->toContain("'save_settings'")->toContain('invalid');
+  });
+
+  it('names the missing capability', function (): void {
+    Functions\when('current_user_can')->justReturn(false);
+
+    $reply = dispatchRefusal($this, 'DevCapabilityCtrl', 'purge', REFUSAL_CAPABILITY_ACTION, true);
+
+    expect($reply['status'])->toBe(403)
+      ->and($reply['body']['code'])->toBe('missing_capability')
+      ->and($reply['body']['message'])->toContain('manage_options');
+  });
+
+  it('says the can_run filter refused the action', function (): void {
+    Filters\expectApplied('fern:core:action:can_run')->andReturn(false);
+
+    $reply = dispatchRefusal($this, 'DevFilteredCtrl', 'plain', "  public function plain(): void {}\n", true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body']['code'])->toBe('refused_by_filter');
   });
 });

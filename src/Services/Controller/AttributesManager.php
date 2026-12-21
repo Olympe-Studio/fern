@@ -86,27 +86,21 @@ class AttributesManager extends Singleton {
   public function validateMethod(object $controller, string $methodName, Request $request): bool {
     try {
       $reflection = new ReflectionMethod($controller, $methodName);
-      $errors = [];
 
       foreach ($reflection->getAttributes() as $attribute) {
         $result = $this->handleAttribute($attribute, $controller, $methodName, $request);
 
         if ($result !== true) {
-          $errors[] = $result;
-
-          break;
+          throw new AttributeValidationException(
+              sprintf(
+                  'Validation failed for method %s::%s - %s',
+                  $controller::class,
+                  $methodName,
+                  $result === false ? "#[{$attribute->getName()}] refused the action" : $result,
+              ),
+              reason: self::reason($attribute->getName()),
+          );
         }
-      }
-
-      if ($errors !== []) {
-        throw new AttributeValidationException(
-            sprintf(
-                'Validation failed for method %s::%s - %s',
-                $controller::class,
-                $methodName,
-                implode(', ', $errors),
-            ),
-        );
       }
 
       return true;
@@ -203,6 +197,18 @@ class AttributesManager extends Singleton {
     }
 
     return 'Import it with a `use` statement, or write its fully qualified name.';
+  }
+
+  /**
+   * The refusal reason an attribute gives, for the development reply.
+   */
+  private static function reason(string $attributeClass): string {
+    return match (true) {
+      !self::exists($attributeClass) => 'unknown_attribute',
+      $attributeClass === Nonce::class => 'invalid_nonce',
+      $attributeClass === RequireCapabilities::class => 'missing_capability',
+      default => 'attribute_refused',
+    };
   }
 
   /**

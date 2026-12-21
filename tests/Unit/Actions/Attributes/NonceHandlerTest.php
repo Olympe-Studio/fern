@@ -47,7 +47,7 @@ describe('handle', function (): void {
     expect($result)->toBeTrue();
   });
 
-  it('returns false when wp_verify_nonce rejects the nonce', function (): void {
+  it('names the nonce, says it is invalid and where it is expected when wp_verify_nonce rejects it', function (): void {
     setCurrentAction(['action' => 'x', 'args' => ['_nonce' => 'bad']]);
 
     Functions\when('wp_verify_nonce')->justReturn(false);
@@ -59,10 +59,10 @@ describe('handle', function (): void {
       new FakeRequest([]),
     );
 
-    expect($result)->toBeFalse();
+    expect($result)->toBe("Nonce 'save_settings' invalid or expired: send wp_create_nonce('save_settings') as args._nonce (the third argument of callAction)");
   });
 
-  it('coerces a missing nonce to an empty string before verifying', function (): void {
+  it('says the nonce is missing, after verifying it as an empty string', function (): void {
     setCurrentAction(['action' => 'x', 'args' => []]);
 
     Functions\expect('wp_verify_nonce')
@@ -77,7 +77,7 @@ describe('handle', function (): void {
       new FakeRequest([]),
     );
 
-    expect($result)->toBeFalse();
+    expect($result)->toStartWith("Nonce 'save_settings' missing:");
   });
 
   it('short-circuits to true when the attribute is not a Nonce', function (): void {

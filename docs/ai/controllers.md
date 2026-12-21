@@ -53,6 +53,13 @@ public function configure(): arr {
 desc: Public non-static methods are callable via callAction()
 notes: Private/protected/static not exposed
 
+# Action errors
+404: unknown_action (no such public method on the page's controller) | wrong_controller (owned by another controller, `owner` given) | refused_by_filter (`fern:core:action:can_run`)
+403: invalid_nonce (missing, invalid or expired) | missing_capability | unknown_attribute (attribute class not found) | attribute_refused (other handler)
+prod body: `Not Found` / `Forbidden` (text/plain), no detail
+dev body: JSON `{code, message, action, controller, actions[], owner?}`; callAction exposes `error.code`, `error.message`
+log: attribute refusals logged as warning with the same message (nonce message names the nonce and `args._nonce`)
+
 # Attributes
 notes: import each attribute (`use Fern\Core\Services\Actions\Attributes\Nonce;`…). Attribute class not found → action refused on every request; dev controller scan throws, naming the class and the `use` to add. Existing attributes without handler (`#[\Override]`, app markers) accepted. Nonce and RequireCapabilities handlers cannot be removed by the `fern:core:controller:attribute_handlers` filter
 
@@ -60,7 +67,7 @@ notes: import each attribute (`use Fern\Core\Services\Actions\Attributes\Nonce;`
 sig: `#[Nonce(str $actionName)]`
 desc: Validate WP nonce before exec
 ex: `#[Nonce('contact_form')]`
-notes: Returns 403 if invalid
+notes: Returns 403 if missing, invalid or expired; nonce read from args._nonce (callAction 3rd arg)
 
 ## RequireCapabilities
 sig: `#[RequireCapabilities(arr $caps)]`

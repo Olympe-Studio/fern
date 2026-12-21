@@ -485,17 +485,17 @@ public function updateProduct(Request $request): Reply {
 
 ## Error Responses
 
-When a user lacks required capabilities:
+When a user lacks required capabilities, the `#[RequireCapabilities]` attribute answers 403 before the action runs. In production the body is the plain text `Forbidden`. In development it is JSON that names the missing capability:
 
 ```json
 {
-  "success": false,
-  "message": "You do not have permission to perform this action",
-  "status": 403
+  "code": "missing_capability",
+  "message": "Validation failed for method App\\Controllers\\AdminUsersController::createUser - Missing required capability: create_users",
+  "action": "createUser",
+  "controller": "App\\Controllers\\AdminUsersController",
+  "actions": ["createUser", "deleteUser", "promoteUser", "updateUser"]
 }
 ```
-
-The `#[RequireCapabilities]` attribute automatically returns a 403 Forbidden response.
 
 ## Best Practices
 

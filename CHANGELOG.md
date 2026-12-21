@@ -8,6 +8,8 @@ Convention : chaque breaking change a son entrée sous « Breaking changes », a
 
 ### Breaking changes
 
+- Une action refusée par un attribut (`#[Nonce]` absent, invalide ou expiré, capacité manquante de `#[RequireCapabilities]`, attribut introuvable) répond désormais **403 `Forbidden`** au lieu de 404 ; une action inconnue ou refusée par le filtre `fern:core:action:can_run` reste en 404. En développement, ces réponses sont un JSON `{code, message, action, controller, actions}` qui dit pourquoi ; en production, le corps reste `Not Found` ou `Forbidden`, sans détail. Le journal d'un échec de nonce nomme le nonce attendu. Migration : dans le code front qui teste `error.status === 404` après `callAction()` pour détecter un nonce périmé ou un droit manquant, testez `403`.
+
 ### Sécurité
 
 - Un nom de vue ne peut plus désigner qu'une vue du dossier des vues. Le moteur Remote n'accepte que lettres, chiffres, `-`, `_` et `/` ; le moteur Vanilla refuse un nom absolu, un nom contenant `..` et un fichier situé hors de son dossier ; un bloc Gutenberg dont le nom de vue sort de ce format n'est pas rendu et un avertissement est journalisé. Un nom refusé lève une `InvalidArgumentException` : renommez la vue avec ces caractères.
