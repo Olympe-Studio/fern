@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Fern\Core\Services\Router;
 
 use Fern\Core\Config;
-use Fern\Core\Context;
 use Fern\Core\Errors\ActionException;
 use Fern\Core\Errors\ActionNotFoundException;
 use Fern\Core\Errors\AttributeValidationException;
@@ -20,9 +19,11 @@ use Fern\Core\Services\Controller\ControllerResolver;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\Types;
+use Fern\Core\Wordpress\Events;
 use Fern\Core\Wordpress\Filters;
 use ReflectionMethod;
 use Throwable;
+use WP_Query;
 
 /**
  * @phpstan-type RouterConfig array{
@@ -108,8 +109,6 @@ class Router extends Singleton {
     $req = Request::getCurrent();
 
     Filters::on('template_include', static function (mixed $template): mixed {
-      Context::boot();
-
       $router = Router::getInstance();
       $router->resolve();
 
@@ -124,6 +123,35 @@ class Router extends Singleton {
         $router->resolveAdminActions();
       }, 99, 1);
     }
+
+    if ($req->isPost() && $req->isAction()) {
+      Events::on('pre_get_posts', self::lightenMainQuery(...), 10, 1);
+    }
+  }
+
+  /**
+   * An action replies with its own data: its main query skips the row count (`found_posts` and
+   * `max_num_pages` stay 0) and the priming of its posts' meta and terms, which load on first read.
+   */
+  private static function lightenMainQuery(WP_Query $query): void {
+    if (!$query->is_main_query()) {
+      return;
+    }
+
+    /**
+     * Whether the main query of an action request skips its row count and its meta and term priming.
+     * Return false when an action reads the pagination of the main query (`found_posts`, `max_num_pages`).
+     *
+     * @param bool     $light Default true.
+     * @param WP_Query $query The main query.
+     */
+    if (!Types::getSafeBool(Filters::apply('fern:core:action:light_main_query', true, $query))) {
+      return;
+    }
+
+    $query->set('no_found_rows', true);
+    $query->set('update_post_meta_cache', false);
+    $query->set('update_post_term_cache', false);
   }
 
   /**

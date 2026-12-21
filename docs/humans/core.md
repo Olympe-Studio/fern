@@ -368,14 +368,15 @@ Context::set([
 ```
 
 **Notes:**
-- Completely replaces existing context
-- Typically called once during bootstrap
+- Replaces the whole context
+- Called in `App::boot()`, before the context is first read, it sets the base: the `fern:core:ctx` filter receives it and its result is merged over it
+- Called after the first read, it replaces the built context for the rest of the request (the filter does not run again)
 
 ---
 
 #### `Context::get(): array`
 
-Retrieves the application context.
+Retrieves the application context. The first call of the request builds it (see `Context::boot()`); later calls return the same context.
 
 **Signature:** `public static function get(): array<string, mixed>`
 
@@ -396,18 +397,29 @@ return new Reply(200, Views::render('Page', [
 
 #### `Context::boot(): void`
 
-Boots the context singleton and applies the `fern:core:ctx` filter.
+Builds the context, once per request, in this order:
+
+1. what `Context::set()` put (usually in `App::boot()`);
+2. the `fern:core:ctx` filter, which receives that context; its result is merged over it, key by key.
 
 **Signature:** `public static function boot(): void`
 
+You do not need to call it: the first `Context::get()`, `Fern::context()` or `Views::render()` of the request does. An action that renders no view never reads the context, so the `fern:core:ctx` callbacks do not run for it. A second call does nothing.
+
+The filter runs at that first read, wherever it happens: in a page, the first `Views::render()` of the controller; in an admin page or a block rendered through the REST API, the first view they render. Read the context from controllers and views, not in `App::boot()` or on `init`: the main query has not run yet, so `is_singular()`, `get_post_type()` and the like are not ready.
+
 **Example:**
 ```php
-// Called automatically by Fern, but you can use the filter:
+// In App::boot()
+Context::set(['site_name' => get_bloginfo('name')]);
+
 Filters::on('fern:core:ctx', function(array $ctx): array {
-    $ctx['custom_data'] = 'value';
+    // $ctx['site_name'] is already there
     $ctx['navigation'] = wp_get_nav_menu_items('primary');
     return $ctx;
 });
+
+// In a view: ctx = ['site_name' => ..., 'navigation' => ...]
 ```
 
 ---

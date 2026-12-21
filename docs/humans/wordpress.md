@@ -303,7 +303,7 @@ Filters::on('fern:core:config', function(array $config): array {
 
 #### `fern:core:ctx`
 
-Modify global application context.
+Modify global application context. It runs once, the first time the request reads the context (`Context::get()`, `Fern::context()` or `Views::render()`), so not for an action that renders no view. It receives what `Context::set()` put in `App::boot()`, and its result is merged over it.
 
 ```php
 Filters::on('fern:core:ctx', function(array $ctx): array {
@@ -407,6 +407,17 @@ Filters::on('fern:core:action:can_run', function(bool $canRun, Action $action, $
 
     return $canRun;
 }, 10, 3);
+```
+
+#### `fern:core:action:light_main_query`
+
+On an action request (POST with `X-Fern-Action`), WordPress's main query skips its row count and the priming of its posts' meta and terms: `found_posts` and `max_num_pages` stay `0`, and meta and terms load when first read. Return `false` to keep the full main query, for an action that reads its pagination.
+
+```php
+Filters::on('fern:core:action:light_main_query', function(bool $light, WP_Query $query): bool {
+    // loadMorePosts reads $wp_query->max_num_pages
+    return Request::getCurrent()->getAction()->getName() === 'loadMorePosts' ? false : $light;
+}, 10, 2);
 ```
 
 ### Reply Filters

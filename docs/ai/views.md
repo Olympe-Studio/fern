@@ -58,7 +58,7 @@ sig: `boot(): void`
 - Gutenberg block whose view name breaks the format: not rendered, warning logged
 
 # Context
-- Views auto-merge Context::get() into $data['ctx']
+- Views auto-merge Context::get() into $data['ctx']; first render builds it: Context::set() values, then fern:core:ctx merged over; then render ctx arg, then fern:core:views:ctx
 - Access via `Astro.props.ctx`
 
 # Nonces in Views

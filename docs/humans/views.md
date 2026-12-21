@@ -90,7 +90,7 @@ A Gutenberg block whose view name is not in this format is not rendered, and a w
 
 ### Context Merging
 
-Views automatically merges the global application context into every render:
+Views automatically merges the global application context into every render. The first render of the request builds it: what `Context::set()` put in `App::boot()`, then the `fern:core:ctx` filter merged over it (see [Context](./core.md#context)). The `ctx` passed to `render()` is merged last, then `fern:core:views:ctx` runs.
 
 ```php
 // Global context (set in App::boot())

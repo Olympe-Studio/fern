@@ -332,6 +332,12 @@ In production the body is only `Not Found` or `Forbidden`. In development it is 
 
 `callAction()` puts `code` and `message` in `error`. A `wrong_controller` reply also gives the `owner` of the action. Refused attributes are logged as warnings with the same message.
 
+### The Main Query of an Action
+
+An action runs on the page URL, so WordPress still runs the main query of that page. Fern lightens it for a POST carrying `X-Fern-Action`: no row count, no priming of the meta and terms of its posts. `get_post_meta()` and `get_the_terms()` still work (they load on first read), but `found_posts` and `max_num_pages` of the main query are `0`, and `Pagination::getCurrentPagination()` sees a single page. An action that needs them returns `false` from the [`fern:core:action:light_main_query`](./wordpress.md#ferncoreactionlight_main_query) filter, or runs its own `WP_Query`.
+
+The global context (`fern:core:ctx`) is only built if the action reads it or renders a view.
+
 ### Action Traits
 
 Share actions across multiple controllers using traits:

@@ -81,6 +81,19 @@ describe('render delegation', function (): void {
       ->and($this->engine->lastData['foo'])->toBe('bar');
   });
 
+  it('shows the views what App::boot set, with the fern:core:ctx values merged over it', function (): void {
+    Context::set(['site' => 'fern', 'locale' => 'en']);
+
+    Filters\expectApplied('fern:core:ctx')
+      ->once()
+      ->andReturnUsing(static fn (array $ctx): array => [...$ctx, 'locale' => 'fr', 'menu' => ['home']]);
+
+    Views::render('home');
+    Views::render('about');
+
+    expect($this->engine->lastData['ctx'])->toBe(['site' => 'fern', 'locale' => 'fr', 'menu' => ['home']]);
+  });
+
   it('seeds an empty ctx when none is provided in data', function (): void {
     Views::render('home', ['foo' => 'bar']);
 

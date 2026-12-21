@@ -15,6 +15,11 @@ class Context extends Singleton {
    */
   public array $context;
 
+  /**
+   * Whether the `fern:core:ctx` filter already ran in this request.
+   */
+  private bool $booted = false;
+
   public function __construct() {
     parent::__construct();
 
@@ -22,21 +27,28 @@ class Context extends Singleton {
   }
 
   /**
-   * Boot the context singleton.
+   * Build the context, once per request: the `fern:core:ctx` filter receives what `set()` put so far,
+   * and its result is merged over it. `get()` calls it on first use.
    */
   public static function boot(): void {
-    $ctx = Filters::apply('fern:core:ctx', []);
+    $instance = self::getInstance();
 
-    if (!is_array($ctx)) {
-      $ctx = [];
+    if ($instance->booted) {
+      return;
     }
 
-    /** @var array<string, mixed> $ctx */
-    self::set($ctx);
+    $instance->booted = true;
+    $ctx = Filters::apply('fern:core:ctx', $instance->context);
+
+    if (is_array($ctx)) {
+      /** @var array<string, mixed> $ctx */
+      $instance->context = array_replace($instance->context, $ctx);
+    }
   }
 
   /**
-   * Override the whole application context.
+   * Override the whole application context. Set before the first `get()`, as in `App::boot()`,
+   * it is the base the `fern:core:ctx` filter result is merged over.
    *
    * @param array<string,mixed> $ctx
    */
@@ -45,11 +57,13 @@ class Context extends Singleton {
   }
 
   /**
-   * Retrieve the application context.
+   * Retrieve the application context, built on the first call of the request (see `boot()`).
    *
    * @return array<string,mixed>
    */
   public static function get(): array {
+    self::boot();
+
     return self::getInstance()->context;
   }
 }

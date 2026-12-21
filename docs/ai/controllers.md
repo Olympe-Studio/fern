@@ -52,6 +52,8 @@ public function configure(): arr {
 # Actions
 desc: Public non-static methods are callable via callAction()
 notes: Private/protected/static not exposed
+main query: POST + X-Fern-Action -> no_found_rows, update_post_meta_cache=false, update_post_term_cache=false (main query only). found_posts/max_num_pages = 0, Pagination sees 1 page; meta/terms load on first read. Opt out: `fern:core:action:light_main_query` -> false
+ctx: fern:core:ctx runs only if the action reads the ctx or renders a view
 
 # Action errors
 404: unknown_action (no such public method on the page's controller) | wrong_controller (owned by another controller, `owner` given) | refused_by_filter (`fern:core:action:can_run`)

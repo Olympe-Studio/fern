@@ -452,6 +452,132 @@ describe('boot', function (): void {
   });
 });
 
+/**
+ * A main or secondary WP_Query double whose set() writes query_vars, as WordPress does.
+ */
+final class RouterFakeQuery extends WP_Query {
+  public function __construct(private bool $main) {
+    parent::__construct([]);
+  }
+
+  public function is_main_query(): bool {
+    return $this->main;
+  }
+
+  public function set(string $key, mixed $value): void {
+    $this->query_vars[$key] = $value;
+  }
+}
+
+/**
+ * Boots the Router for the given request and returns the callbacks it hooked, by hook name.
+ *
+ * @return array<string, callable>
+ */
+function bootRouterHooks(RouterFakeRequest $request): array {
+  bindRouterRequest($request);
+  $hooks = [];
+  $capture = function (string $hook, callable $callback) use (&$hooks): bool {
+    $hooks[$hook] = $callback;
+
+    return true;
+  };
+  Functions\when('add_filter')->alias($capture);
+  Functions\when('add_action')->alias($capture);
+
+  Router::boot();
+
+  return $hooks;
+}
+
+describe('main query of an action', function (): void {
+  it('skips the row count and the meta and term priming of the main query', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['action' => true, 'method' => 'POST']));
+    $query = new RouterFakeQuery(true);
+
+    $hooks['pre_get_posts']($query);
+
+    expect($query->query_vars)->toBe([
+      'no_found_rows' => true,
+      'update_post_meta_cache' => false,
+      'update_post_term_cache' => false,
+    ]);
+  });
+
+  it('leaves the secondary queries of an action whole', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['action' => true, 'method' => 'POST']));
+    $query = new RouterFakeQuery(false);
+
+    $hooks['pre_get_posts']($query);
+
+    expect($query->query_vars)->toBe([]);
+  });
+
+  it('keeps the main query whole when fern:core:action:light_main_query returns false', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['action' => true, 'method' => 'POST']));
+    $query = new RouterFakeQuery(true);
+    Filters\expectApplied('fern:core:action:light_main_query')->once()->with(true, $query)->andReturn(false);
+
+    $hooks['pre_get_posts']($query);
+
+    expect($query->query_vars)->toBe([]);
+  });
+
+  it('leaves the main query of a page whole, even a GET that carries the action header', function (array $opts): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest($opts));
+
+    expect($hooks)->not->toHaveKey('pre_get_posts');
+  })->with([
+    'GET page' => [[]],
+    'POST form' => [['method' => 'POST']],
+    'GET with X-Fern-Action' => [['action' => true]],
+  ]);
+});
+
+describe('context of an action', function (): void {
+  it('does not build the context for an action that renders no view', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'ContextlessView', 'gizmo', extra: <<<'PHP'
+  public static bool $ran = false;
+
+  public function doThing(Request $request): Reply {
+    self::$ran = true;
+
+    return (new Reply(200, 'ok'))->hijack();
+  }
+PHP);
+    writeRouterController($this->routerRoot, 'ContextlessDefault', '_default');
+    Functions\when('get_queried_object')->justReturn(new stdClass());
+
+    $request = new RouterFakeRequest(['action' => true, 'method' => 'POST', 'postType' => 'gizmo']);
+    $request->opts['body'] = ['action' => 'doThing'];
+    bindRouterRequest($request);
+    setRouterAction($request, 'doThing');
+
+    $templateInclude = null;
+    Functions\when('add_filter')->alias(function (string $hook, callable $callback) use (&$templateInclude): bool {
+      if ($hook === 'template_include') {
+        $templateInclude = $callback;
+      }
+
+      return true;
+    });
+    Functions\when('add_action')->justReturn(true);
+    Filters\expectApplied('fern:core:action:can_run')->andReturn(true);
+    Filters\expectApplied('fern:core:ctx')->never();
+
+    Router::boot();
+
+    expect($templateInclude)->toBeCallable()
+      ->and($templateInclude('index.php'))->toBe('index.php')
+      ->and(App\Controllers\ContextlessView::$ran)->toBeTrue();
+  });
+});
+
 describe('passed and didPass', function (): void {
   it('defaults didPass to false on a fresh Router', function (): void {
     $this->routerRoot = makeRouterRoot();

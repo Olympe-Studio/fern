@@ -53,13 +53,14 @@ sig: `static removeHandlers(str|arr $filter): void`
 
 ## Filters
 - `fern:core:config` - modify config
-- `fern:core:ctx` - modify context
+- `fern:core:ctx` - modify context; once, at first read (get/render), receives set() values, result merged over
 - `fern:core:views:ctx` - view context
 - `fern:core:views:data` - view data
 - `fern:core:views:result` - rendered HTML
 - `fern:core:router:resolve_id` - modify page ID
 - `fern:core:controller_resolve` - modify handle
 - `fern:core:action:can_run` - gate actions
+- `fern:core:action:light_main_query` - (bool $light, WP_Query $query) return false to keep found rows + meta/term priming of the main query on action requests
 - `fern:core:reply:headers` - modify headers
 - `fern:core:reply:will_be_send` - modify body
 - `fern:core:file:disallowed_upload_extensions` - block exts

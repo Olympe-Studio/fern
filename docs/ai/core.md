@@ -78,17 +78,19 @@ desc: Global app context for views
 ---
 ## set
 sig: `static set(arr $ctx): void`
-desc: Override app context
+desc: Override app context. Before first get (App::boot): base the fern:core:ctx result is merged over. After: replaces built ctx, filter not rerun
 params: ctx:arr:req:context data
 ex: `Context::set(['site_name'=>get_bloginfo('name')])`
 ---
 ## get
 sig: `static get(): arr`
+desc: First call of the request builds the ctx (boot), later calls return it
 ret: arr:current context
 ---
 ## boot
 sig: `static boot(): void`
-desc: Init context, applies fern:core:ctx filter
+desc: Builds ctx once per request: set() values, then fern:core:ctx filter (receives them) merged over (array_replace). Called by first get()/Fern::context()/Views::render(); action rendering no view never runs the filter
+notes: Filter runs at first read: read ctx in controllers/views, not in App::boot or init (main query not run yet)
 ---
 
 # Singleton

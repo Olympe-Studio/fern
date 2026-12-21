@@ -17,12 +17,12 @@ pest()->extend(TestCase::class)->in(
   'Unit/Utils',
   'Unit/Factory',
   'Unit/Config',
-  'Unit/Context',
   'Unit/Errors',
   'Arch',
 );
 
 pest()->extend(WPTestCase::class)->in(
+  'Unit/Context',
   'Unit/Http',
   'Unit/Services',
   'Unit/Wordpress',
