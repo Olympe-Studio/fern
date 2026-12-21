@@ -11,8 +11,8 @@ function makeImages(array $config): Images {
 }
 
 describe('construction and validation', function (): void {
-  it('always registers the jpeg_quality filter', function (): void {
-    Filters\expectAdded('jpeg_quality')->once();
+  it('always registers the jpeg_quality filter, which receives the quality WordPress chose', function (): void {
+    Filters\expectAdded('jpeg_quality')->once()->with(Mockery::any(), 10, 1);
 
     makeImages([]);
   });
@@ -150,9 +150,16 @@ describe('filter callbacks', function (): void {
     expect(makeImages([])->disableResponsiveImages())->toBe(1);
   });
 
-  it('reads jpeg quality from settings with a default fallback', function (): void {
-    expect(makeImages(['settings' => ['jpeg_quality' => 70]])->setJpegQuality())->toBe(70)
-      ->and(makeImages([])->setJpegQuality())->toBe(100);
+  it('forces the jpeg_quality setting over the quality WordPress chose', function (): void {
+    expect(makeImages(['settings' => ['jpeg_quality' => 70]])->setJpegQuality(82))->toBe(70)
+      ->and(makeImages(['settings' => ['jpeg_quality' => 100]])->setJpegQuality(82))->toBe(100);
+  });
+
+  it('keeps the quality WordPress chose, 82 by default, without a jpeg_quality setting', function (): void {
+    expect(makeImages([])->setJpegQuality())->toBe(82)
+      ->and(makeImages([])->setJpegQuality(82))->toBe(82)
+      ->and(makeImages(['settings' => ['disable_image_sizes' => true]])->setJpegQuality(90))->toBe(90)
+      ->and(makeImages(['disabled' => true])->setJpegQuality(90))->toBe(90);
   });
 
   it('removes 1536 and 2048 sizes', function (): void {

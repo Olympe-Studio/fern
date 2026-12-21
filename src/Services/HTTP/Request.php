@@ -30,11 +30,6 @@ use Fern\Core\Wordpress\Filters;
  */
 class Request extends Singleton {
   /**
-   * @var int The ID of the current request (post, page, or term ID).
-   */
-  private int $id;
-
-  /**
    * Holds the parsed request payload, read and decoded on first use (see parseBody()).
    *
    * @var RequestBody
@@ -119,7 +114,6 @@ class Request extends Singleton {
   public function __construct() {
     parent::__construct();
 
-    $this->id = $this->getCurrentId();
     $this->contentType = Types::getSafeString($_SERVER['CONTENT_TYPE'] ?? '');
 
     $headers = function_exists('getallheaders') ? getallheaders() : [];
@@ -330,12 +324,10 @@ class Request extends Singleton {
   }
 
   /**
-   * Gets the page ID associated with the request.
-   *
-   * @return int|null The wordpress page ID or NULL if the requests is handled by the Heracles Router in heracles/routes.php.
+   * Gets the ID of the queried post, page or term, -1 for none: the same as getCurrentId().
    */
-  public function getId(): ?int {
-    return $this->id;
+  public function getId(): int {
+    return $this->getCurrentId();
   }
 
   /**
@@ -643,7 +635,7 @@ class Request extends Singleton {
    */
   public function toArray(): array {
     return [
-      'id' => $this->id,
+      'id' => $this->getId(),
       'body' => $this->getBody(),
       'contentType' => $this->contentType,
       'headers' => $this->headers,

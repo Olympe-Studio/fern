@@ -10,7 +10,7 @@ ret: Request:current req instance
 ---
 ## getId
 sig: `getId(): int`
-ret: int:WP obj ID (post/page/term)
+ret: int:WP obj ID (post/page/term), -1 for none; = getCurrentId(), read at each call
 ---
 ## getBody
 sig: `getBody(): arr|str`

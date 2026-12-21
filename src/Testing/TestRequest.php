@@ -16,6 +16,9 @@ use Fern\Core\Services\HTTP\Request;
  * @phpstan-import-type HttpMethod from Request
  */
 class TestRequest extends Request {
+  /** The ID of the queried post or term, -1 for none */
+  private int $id;
+
   /**
    * @param HttpMethod                  $method      The HTTP method
    * @param string                      $url         The URL, absolute or from the root (`/shop/?page=2`): its query string gives the URL params
@@ -48,7 +51,9 @@ class TestRequest extends Request {
     $requestedUri = (is_string($path) ? $path : '') . (is_string($queryString) ? '?' . $queryString : '');
 
     // The fields of Request its constructor reads from the superglobals and WordPress: private, so set in its scope.
-    \Closure::bind(function () use ($method, $url, $requestedUri, $query, $headers, $userAgent, $body, $contentType, $cookies, $id): void {
+    $this->id = $id;
+
+    \Closure::bind(function () use ($method, $url, $requestedUri, $query, $headers, $userAgent, $body, $contentType, $cookies): void {
       $this->method = $method;
       $this->url = $url;
       $this->requestedUri = $requestedUri;
@@ -60,7 +65,6 @@ class TestRequest extends Request {
       $this->files = null;
       $this->contentType = $contentType;
       $this->cookies = $cookies;
-      $this->id = $id;
     }, $this, Request::class)();
   }
 
@@ -97,6 +101,6 @@ class TestRequest extends Request {
    * The ID given to the constructor, instead of asking WordPress for the queried object.
    */
   public function getCurrentId(): int {
-    return $this->getId() ?? -1;
+    return $this->id;
   }
 }

@@ -98,6 +98,7 @@ Fern::defineConfig([
 - The `root` key is required; all other keys are optional
 - `mailer.encryption`: without it, PHPMailer switches to TLS (STARTTLS) when the SMTP server offers it; `tls` or `ssl` force encryption; `none` sends in clear and makes `username` and `password` optional, for a local SMTP like Mailpit or MailHog (`'mailer' => ['from_name' => 'My Site', 'from_address' => 'noreply@example.com', 'host' => 'mailpit', 'port' => 1025, 'encryption' => 'none']`). A server that offers STARTTLS with a self-signed certificate needs `none` or a valid certificate
 - `core.cache_dir` sets the folder of the files Fern generates (routes cache, `includes.php`, `blocks-manifest.php`); by default `wp-content/cache/fern/<hash of the root>/`, created when missing. See [CLI](./cli.md#ferncachewarm) for `wp fern:cache:warm`
+- `core.images.settings.jpeg_quality` (an integer from 0 to 100) sets the quality of the JPEG files WordPress generates (thumbnails and other sizes): `'core' => ['images' => ['settings' => ['jpeg_quality' => 90]]]`. Without it, WordPress decides: 82 by default, or what a `wp_editor_set_quality` or `jpeg_quality` filter returns. Fern 2.x forced 100: set `100` to keep that quality
 
 ---
 

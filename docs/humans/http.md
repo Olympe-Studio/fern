@@ -273,7 +273,7 @@ if ($request->hasCookie('remember_me')) {
 
 #### `getId(): int`
 
-Gets the current WordPress object ID (post, page, or term).
+Gets the ID of the queried post, page or term, `-1` when there is none. Same as `getCurrentId()`: it asks WordPress at each call, so a controller gets the ID of the post the page shows.
 
 ```php
 $postId = $request->getId();
@@ -282,7 +282,7 @@ $post = get_post($postId);
 
 #### `getCurrentId(): int`
 
-Gets the current queried object ID.
+Gets the current queried object ID, `-1` when there is none.
 
 ```php
 $id = $request->getCurrentId();

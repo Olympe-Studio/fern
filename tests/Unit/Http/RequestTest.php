@@ -519,6 +519,15 @@ describe('current id resolution', function (): void {
     expect($req->getId())->toBe(5);
   });
 
+  it('gives the ID of the post the main query found, though the request was built before it ran', function (): void {
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value): mixed => $value);
+    $req = makeRequest(['the_ID' => false]);
+
+    Functions\when('get_the_ID')->justReturn(42);
+
+    expect($req->getId())->toBe(42);
+  });
+
   it('exposes getCurrentId directly', function (): void {
     Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value): mixed => $value);
 
