@@ -444,6 +444,13 @@ import { updateQuantity } from '@ferndev/woo';
 await updateQuantity('cart_item_key', 3);
 ```
 
+A new quantity follows the rules of the WooCommerce cart form: a product sold individually
+cannot go above 1, and a `woocommerce_update_cart_validation` filter that returns `false`
+refuses the change. The action then replies `400 { success: false, message }` and the line
+keeps its quantity; `message` is the WooCommerce notice as plain text (for example
+`You can only have 1 Double blade cutter in your cart.`). `updateCartItem` without a new
+variation applies the same rules.
+
 ### removeFromCart
 
 Remove an item from the cart.
@@ -683,7 +690,11 @@ The `WooCartActions` trait provides:
 - `removeCoupon` - Remove coupon
 
 `addToCart` and `batchAddToCart` report a product WooCommerce refused with its reason as
-`message` and a stable `code` (see [addToCart](#addtocart)).
+`message` and a stable `code` (see [addToCart](#addtocart)). `updateCartItemQuantity` refuses
+a quantity the WooCommerce cart rules refuse (see [updateQuantity](#updatequantity)).
+
+Each action calculates the cart totals once, shipping and fees included: WooCommerce's own
+recalculation after a change is unhooked while the action changes the cart.
 
 ---
 

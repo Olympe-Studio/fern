@@ -19,7 +19,11 @@ Convention : chaque breaking change a son entrée sous « Breaking changes », a
 
 ### Performance
 
+- Actions panier de `WooCartActions` : chaque action calcule les totaux une seule fois, livraison et frais compris (le changement de quantité calculait deux fois les totaux et trois fois la livraison et les frais). La réponse lit une seule fois les variations d'un produit variable présent sur plusieurs lignes, et charge les images de toutes les lignes en une requête. Le JSON renvoyé ne change pas. Sur wooPlastiform (3 lignes, dont deux variations d'un produit à 11 variations) : médiane serveur de `getCartContents` de 283 à 192 ms, `updateCartItemQuantity` de 289 à 191 ms, `batchAddToCart` de 294 à 199 ms ; avec une adresse de livraison, `updateCartItemQuantity` passe de 307 à 199 ms, 1 calcul de livraison au lieu de 3 et 11 requêtes SQL au lieu de 19. L'essentiel vient des variations lues une seule fois : un panier sans deux lignes d'un même produit variable ne gagne que le calcul en double, quelques millisecondes.
+
 ### Corrections
+
+- `updateCartItemQuantity` (et `updateCartItem` sans nouvelle variation) applique les règles du panier WooCommerce : un produit vendu à l'unité ne passe plus à 2, et le filtre `woocommerce_update_cart_validation` peut refuser la quantité. Le refus répond 400 avec la raison dans `message` (la notice WooCommerce en texte brut) et la ligne garde sa quantité. `addToCart` calcule maintenant ses totaux comme les autres actions, filtre `fern:woo:should_calculate_taxes` compris.
 
 ### Ajouts
 

@@ -53,6 +53,7 @@ sig: `updateCartItem({cartItemKey:str,quantity?:num,variationId?:num,variation?:
 
 ### updateQuantity
 sig: `updateQuantity(cartItemKey:str,quantity:num):Promise`
+err: WooCommerce cart rules refuse (sold individually and qty>1, `woocommerce_update_cart_validation` → false) → 400, message=Woo notice as plain text, line unchanged; same for updateCartItem without variation
 
 ### removeFromCart
 sig: `removeFromCart(cartItemKey:str):Promise`
