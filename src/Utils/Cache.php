@@ -7,7 +7,6 @@ namespace Fern\Core\Utils;
 use Closure;
 use Exception;
 use Fern\Core\Factory\Singleton;
-use Fern\Core\Wordpress\Events;
 use InvalidArgumentException;
 use ReflectionFunction;
 use RuntimeException;
@@ -17,12 +16,19 @@ use Throwable;
  * Cache class for managing in-memory and persistent caches with expiration.
  *
  * This class implements a caching mechanism with two levels:
- * 1. In-memory cache for quick access
- * 2. Persistent cache that can be saved and retrieved across requests, with expiration
+ * 1. In-memory cache for quick access, for the current request
+ * 2. Persistent cache, one entry per key, that survives across requests until it expires:
+ *    a transient (not autoloaded) of its own, or an entry of the object cache when the site has a persistent one
  */
 class Cache extends Singleton {
-  /** @var string The option name for storing persistent cache */
+  /** @var string The option of Fern 2.x, which held every persistent entry; boot() deletes it */
   const PERSISTENT_CACHE_OPTION = 'fern:core:persistent_cache';
+
+  /** @var string The object cache group of the persistent entries, on a site with a persistent object cache */
+  const GROUP = 'fern-cache';
+
+  /** @var string The prefix of the transient name of a persistent entry, followed by the MD5 of its key */
+  const TRANSIENT_PREFIX = 'fern_cache_';
 
   /** @var int Default expiration time in seconds (4 hours) */
   const DEFAULT_EXPIRATION = 14400; // 4 * 60 * 60
@@ -30,38 +36,24 @@ class Cache extends Singleton {
   /** @var array<string, mixed> In-memory cache storage */
   protected array $cache;
 
-  /** @var array<string, array{value: mixed, expires: int}> Persistent cache storage */
-  protected array $persistentCache;
-
-  /** @var bool Track if persistent cache has been modified */
-  protected bool $isDirty = false;
-
   /**
    * Constructor for the Cache class.
-   * Initializes cache arrays and loads persistent cache.
    */
   public function __construct() {
     parent::__construct();
 
     $this->cache = [];
-    $this->persistentCache = [];
-    $this->init();
-
-    Events::on('shutdown', [$this, 'save']);
   }
 
   /**
-   * Returns true if the persistent cache has been modified.
+   * Deletes the option of Fern 2.x, which held every persistent entry and was loaded on every request.
+   *
+   * It was autoloaded, so WordPress has already read it with the other autoloaded options: checking costs no query.
    */
-  public function isDirty(): bool {
-    return $this->isDirty;
-  }
-
-  /**
-   * Resets the dirty state of the persistent cache.
-   */
-  public function setDirtyState(bool $isDirty): void {
-    $this->isDirty = $isDirty;
+  public static function boot(): void {
+    if (array_key_exists(self::PERSISTENT_CACHE_OPTION, wp_load_alloptions())) {
+      delete_option(self::PERSISTENT_CACHE_OPTION);
+    }
   }
 
   /**
@@ -81,10 +73,19 @@ class Cache extends Singleton {
    * @param string $key        The key to set.
    * @param mixed  $value      The value to cache.
    * @param bool   $persist    Whether to store in persistent cache.
-   * @param int    $expiration Expiration time in seconds (default 4 hours).
+   * @param int    $expiration Expiration time in seconds (default 4 hours); under 1, the value stays in memory only.
    */
   public static function set(string $key, mixed $value, bool $persist = false, int $expiration = self::DEFAULT_EXPIRATION): void {
     self::getInstance()->_set($key, $value, $persist, $expiration);
+  }
+
+  /**
+   * Static method to delete a value from the in-memory and persistent caches.
+   *
+   * @param string $key The key to delete.
+   */
+  public static function delete(string $key): void {
+    self::getInstance()->_delete($key);
   }
 
   /**
@@ -95,23 +96,7 @@ class Cache extends Singleton {
    * @return mixed The cached value or null if not found or expired.
    */
   public function _get(string $key): mixed {
-    if (isset($this->cache[$key])) {
-      return $this->cache[$key];
-    }
-
-    if (isset($this->persistentCache[$key])) {
-      $item = $this->persistentCache[$key];
-
-      if ($this->isExpired($item)) {
-        unset($this->persistentCache[$key]);
-
-        return null;
-      }
-
-      return $item['value'];
-    }
-
-    return null;
+    return $this->find($key)['value'] ?? null;
   }
 
   /**
@@ -120,31 +105,36 @@ class Cache extends Singleton {
    * @param string $key        The key to set.
    * @param mixed  $value      The value to cache.
    * @param bool   $persist    Whether to store in persistent cache.
-   * @param int    $expiration Expiration time in seconds (default 4 hours).
+   * @param int    $expiration Expiration time in seconds (default 4 hours); under 1, the value stays in memory only.
    */
   public function _set(string $key, mixed $value, bool $persist = false, int $expiration = self::DEFAULT_EXPIRATION): void {
     $this->cache[$key] = $value;
 
-    if ($persist) {
-      $this->persistentCache[$key] = [
-        'value' => $value,
-        'expires' => time() + $expiration,
-      ];
+    // A transient without expiration would be autoloaded on every request.
+    if (!$persist || $expiration < 1) {
+      return;
+    }
 
-      $this->isDirty = true;
+    if (wp_using_ext_object_cache()) {
+      wp_cache_set($key, ['value' => $value], self::GROUP, $expiration);
+    } else {
+      set_transient(self::transientName($key), ['value' => $value], $expiration);
     }
   }
 
   /**
-   * Returns both in-memory and persistent caches.
+   * Deletes a value from the in-memory and persistent caches.
    *
-   * @return array{inmemory: array<string, mixed>, persistent: array<string, array{value: mixed, expires:int}>}
+   * @param string $key The key to delete.
    */
-  public function getCaches(): array {
-    return [
-      'inmemory' => $this->cache,
-      'persistent' => $this->persistentCache,
-    ];
+  public function _delete(string $key): void {
+    unset($this->cache[$key]);
+
+    if (wp_using_ext_object_cache()) {
+      wp_cache_delete($key, self::GROUP);
+    } else {
+      delete_transient(self::transientName($key));
+    }
   }
 
   /**
@@ -173,93 +163,82 @@ class Cache extends Singleton {
   }
 
   /**
-   * Flushes both in-memory and persistent caches.
+   * Flushes the in-memory cache and every persistent entry.
+   *
+   * With a persistent object cache, empties the cache group, or the whole object cache when the backend cannot flush
+   * one group. Without, deletes every Fern cache transient in one query.
    */
   public function _flush(): void {
     $this->cache = [];
-    $this->persistentCache = [];
+
+    if (wp_using_ext_object_cache()) {
+      if (wp_cache_supports('flush_group')) {
+        wp_cache_flush_group(self::GROUP);
+      } else {
+        wp_cache_flush();
+      }
+
+      return;
+    }
+
+    /** @var \wpdb $wpdb */
+    global $wpdb;
+
+    $wpdb->query((string) $wpdb->prepare(
+        'DELETE FROM %i WHERE option_name LIKE %s OR option_name LIKE %s',
+        $wpdb->options,
+        $wpdb->esc_like('_transient_' . self::TRANSIENT_PREFIX) . '%',
+        $wpdb->esc_like('_transient_timeout_' . self::TRANSIENT_PREFIX) . '%',
+    ));
+
+    // The transients read during this request are still in the runtime cache of the options.
+    wp_cache_flush_runtime();
   }
 
   /**
-   * Static method to flush all caches, including WordPress object cache.
+   * Static method to flush the in-memory cache and every persistent entry.
    */
   public static function flush(): void {
-    $cache = self::getInstance();
-    $cache->_flush();
-    $cache->setDirtyState(true);
-    delete_option(self::PERSISTENT_CACHE_OPTION);
+    self::getInstance()->_flush();
   }
 
   /**
-   * Saves the persistent cache to WordPress object cache.
+   * Finds an entry in memory, then in the persistent storage, and keeps it in memory for the rest of the request.
+   *
+   * @param string $key        The key to find.
+   * @param bool   $persistent Whether to look in the persistent storage after memory.
+   *
+   * @return array{value: mixed}|null The entry, or null on a miss (a stored null is an entry)
    */
-  public static function save(): void {
-    $cache = self::getInstance();
-
-    if (!$cache->isDirty()) {
-      return;
+  protected function find(string $key, bool $persistent = true): ?array {
+    if (array_key_exists($key, $this->cache)) {
+      return ['value' => $this->cache[$key]];
     }
 
-    $persistentCache = $cache->getCaches()['persistent'];
-
-    // Maybe we flushed the cache?
-    if ($persistentCache === []) {
-      delete_option(self::PERSISTENT_CACHE_OPTION);
-      $cache->setDirtyState(false);
-
-      return;
+    if (!$persistent) {
+      return null;
     }
 
-    $cleanPersistentCache = $cache->removeExpiredItems($persistentCache);
+    $entry = wp_using_ext_object_cache()
+      ? wp_cache_get($key, self::GROUP)
+      : get_transient(self::transientName($key));
 
-    if ($cleanPersistentCache === []) {
-      delete_option(self::PERSISTENT_CACHE_OPTION);
-    } else {
-      update_option(self::PERSISTENT_CACHE_OPTION, $cleanPersistentCache, true);
+    if (!is_array($entry) || !array_key_exists('value', $entry)) {
+      return null;
     }
 
-    $cache->setDirtyState(false);
+    $this->cache[$key] = $entry['value'];
+
+    return ['value' => $entry['value']];
   }
 
   /**
-   * Initializes the persistent cache from WordPress object cache.
+   * The name of the transient of a persistent entry: the MD5 keeps it under the 172 characters of a transient name.
+   *
+   * @param string $key The key of the entry.
    */
-  protected function init(): void {
-    $persistent = get_option(self::PERSISTENT_CACHE_OPTION, []);
-
-    if (!is_array($persistent) || $persistent === []) {
-      return;
-    }
-
-    /** @var array<string, array{value: mixed, expires: int}> $persistent */
-    $this->persistentCache = $this->removeExpiredItems($persistent);
-
-    // If items were removed due to expiration, mark as dirty
-    if (count($persistent) !== count($this->persistentCache)) {
-      $this->isDirty = true;
-    }
-  }
-
-  /**
-   * Checks if a cache item is expired.
-   *
-   * @param array<string, mixed> $item The cache item to check.
-   *
-   * @return bool True if expired, false otherwise.
-   */
-  protected function isExpired(array $item): bool {
-    return isset($item['expires']) && $item['expires'] < time();
-  }
-
-  /**
-   * Removes expired items from the given cache array.
-   *
-   * @param array<string, array{value: mixed, expires: int}> $cache The cache array to clean.
-   *
-   * @return array<string, array{value: mixed, expires: int}> The cleaned cache array.
-   */
-  protected function removeExpiredItems(array $cache): array {
-    return array_filter($cache, fn($item) => !$this->isExpired($item));
+  private static function transientName(string $key): string {
+    return self::TRANSIENT_PREFIX . md5($key);
   }
 
   /**
@@ -279,10 +258,10 @@ class Cache extends Singleton {
     $key = $this->generateMemoKey($callback, $dependencies);
 
     return function (...$args) use ($key, $callback, $persist, $expiration) {
-      $cached = $this->_get($key);
+      $cached = $this->find($key, $persist);
 
       if ($cached !== null) {
-        return $cached;
+        return $cached['value'];
       }
 
       try {

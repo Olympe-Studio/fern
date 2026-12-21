@@ -14,6 +14,7 @@ use Fern\Core\Services\Router\Router;
 use Fern\Core\Services\Wordpress\Images;
 use Fern\Core\Services\Wordpress\Wordpress;
 use Fern\Core\Utils\Autoloader;
+use Fern\Core\Utils\Cache;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Events;
 
@@ -126,6 +127,7 @@ class Fern extends Singleton {
   private static function boot(): void {
     I18N::boot();
     Autoloader::load();
+    Cache::boot();
 
     if (defined('WP_CLI') && constant('WP_CLI')) {
       FernCLI::boot();

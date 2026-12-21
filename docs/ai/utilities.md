@@ -2,17 +2,23 @@
 
 ## Cache
 sig: `class Cache extends Singleton`
-desc: Two-level cache: in-memory + persistent
-const: DEFAULT_EXPIRATION=14400 (4hr)
+desc: Two-level cache: in-memory + persistent, one entry per key (ext object cache: group `fern-cache`, no db write; else transient `fern_cache_<md5 key>` with expiration, not autoloaded). Read/write touch only that entry; nothing loaded at boot
+const: DEFAULT_EXPIRATION=14400 (4hr)|GROUP='fern-cache'|TRANSIENT_PREFIX='fern_cache_'|PERSISTENT_CACHE_OPTION='fern:core:persistent_cache' (Fern 2.x option, deleted at boot)
 ---
 ## get
 sig: `static get(str $key): mixed`
 ret: mixed|null:cached val or null if expired
+notes: miss in memory → reads the persistent entry (1 object cache get or 1 transient), then keeps it in memory
 ---
 ## set
 sig: `static set(str $key, mixed $val, bool $persist=false, int $exp=14400): void`
-params: key:str:req|val:mixed:req|persist:bool:opt:save to db|exp:int:opt:ttl secs
+params: key:str:req|val:mixed:req|persist:bool:opt:write its persistent entry now|exp:int:opt:ttl secs, <1 = memory only
 ex: `Cache::set('data',$val,true,3600)`
+---
+## delete
+sig: `static delete(str $key): void`
+desc: Remove one entry from memory and persistent storage
+ex: `add_action('save_post_product',fn()=>Cache::delete('products:all'))`
 ---
 ## useMemo
 sig: `static useMemo(callable $cb, arr $deps=[], int $exp=14400, bool $persist=false): callable`
@@ -20,6 +26,7 @@ desc: Memoize fn based on deps
 params: cb:callable:req|deps:arr:opt:invalidation deps|exp:int:opt|persist:bool:opt
 ret: callable:memoized fn
 throws: InvalidArgumentException:if deps not serializable
+notes: persisted memo found again only if deps are identical next request; never use `wp_cache_get_last_changed()` as dep (changes every request without ext object cache). A null result is memoized too
 ex:
 ```php
 $getStats=Cache::useMemo(fn()=>$this->calcStats(),[$userId,$range],1800);
@@ -28,11 +35,7 @@ $stats=$getStats();
 ---
 ## flush
 sig: `static flush(): void`
-desc: Clear all caches
----
-## save
-sig: `static save(): void`
-desc: Save persistent to db (auto on shutdown)
+desc: Clear memory + every persistent entry: ext object cache → `wp_cache_flush_group('fern-cache')` (whole `wp_cache_flush()` if group flush unsupported); else DELETE of `fern_cache_*` transients (1 query). Includes #[CacheReply] entries
 ---
 
 ## JSON

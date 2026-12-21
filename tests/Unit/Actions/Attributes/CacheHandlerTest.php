@@ -4,12 +4,14 @@ use Brain\Monkey\Functions;
 use Fern\Core\Services\Actions\Action;
 use Fern\Core\Services\Actions\Attributes\CacheHandler;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
+use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\Cache;
 use Fern\Core\Utils\Types;
 use Tests\Fixtures\FakeRequest;
+use Tests\Fixtures\FakeWpCacheStorage;
 
 class CacheHandlerController {
   public int $calls = 0;
@@ -81,9 +83,7 @@ function invokeCached(CacheHandlerController $controller, array $body): mixed {
 }
 
 beforeEach(function (): void {
-  Functions\when('get_option')->justReturn([]);
-  Functions\when('update_option')->justReturn(true);
-  Functions\when('delete_option')->justReturn(true);
+  $this->storage = FakeWpCacheStorage::install(objectCache: false);
   Functions\when('get_current_user_id')->justReturn(5);
 });
 
@@ -139,7 +139,7 @@ describe('cache miss', function (): void {
 
     expect($reply)->toBeInstanceOf(Reply::class)
       ->and($controller->calls)->toBe(1)
-      ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
+      ->and($this->storage->transients)->toBe([]);
   });
 });
 
@@ -153,7 +153,7 @@ describe('guests', function (): void {
 
     expect($controller->calls)->toBe(2)
       ->and($second->getBody())->toBe(['count' => 2])
-      ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
+      ->and($this->storage->transients)->toBe([]);
   });
 
   it('shares one reply between guests when the action opts in', function (): void {
@@ -216,7 +216,7 @@ describe('cache key', function (): void {
     $reply = invokeCached($controller, ['action' => 'varied', 'args' => ['id' => "\xB1\x31"]]);
 
     expect($reply->getBody())->toBe(['count' => 2])
-      ->and(Cache::getInstance()->getCaches()['inmemory'])->toBe([]);
+      ->and($this->storage->transients)->toBe([]);
   });
 });
 
@@ -268,6 +268,19 @@ describe('cache hit', function (): void {
       ->and($reply->toArray()['status'])->toBe(201)
       ->and($controller->calls)->toBe(0);
   });
+
+  it('replays a reply cached by an earlier request', function (bool $objectCache): void {
+    $storage = FakeWpCacheStorage::install($objectCache);
+    $controller = new CacheHandlerController();
+
+    invokeCached($controller, ['action' => 'build']);
+    Singleton::flushInstances();
+    $reply = invokeCached($controller, ['action' => 'build']);
+
+    expect($reply->getBody())->toBe(['count' => 1])
+      ->and($controller->calls)->toBe(1)
+      ->and($objectCache ? $storage->transients : $storage->objects)->toBe([]);
+  })->with(['transients' => false, 'object cache' => true]);
 
   it('never replays the cached reply of another user', function (): void {
     $controller = new CacheHandlerController();

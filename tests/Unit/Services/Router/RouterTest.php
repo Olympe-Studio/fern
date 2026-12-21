@@ -13,6 +13,7 @@ use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Router\Router;
 use Tests\Fixtures\FakeRequest;
+use Tests\Fixtures\FakeWpCacheStorage;
 
 if (!defined('ABSPATH')) {
   define('ABSPATH', '/tmp/fern-test-abspath/');
@@ -1605,6 +1606,7 @@ describe('cached actions', function (): void {
     setRouterAction($request, 'cachedEcho');
 
     Functions\when('get_current_user_id')->justReturn(3);
+    FakeWpCacheStorage::install(objectCache: false);
     guardUuidLeak();
     AttributesManager::boot();
     haltReplySend();

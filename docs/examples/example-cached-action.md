@@ -441,10 +441,10 @@ If you need to manually clear cached action responses:
 ```php
 use Fern\Core\Utils\Cache;
 
-// Clear specific cache key
-Cache::delete('action_cache_key');
+// Clear one reply: the generated key (see below), here with key: 'my_custom_key' for user 7
+Cache::delete('fern:action:cache:my_custom_key:user:7');
 
-// Clear all caches
+// Clear every Fern cache entry, cached replies included
 Cache::flush();
 ```
 
@@ -479,7 +479,7 @@ Example generated keys: `fern:action:cache:App\Controllers\DashboardController:g
 - Only a 2xx reply is cached: the 400 of `getUserStats` without `user_id` is sent, never stored
 - TTL is in seconds
 - `varyBy` creates separate caches for parameter combinations
-- Caches are stored using WordPress transients by default
+- Each reply is its own cache entry: in the object cache (group `fern-cache`) when the site has a persistent object cache, otherwise in a transient that WordPress does not autoload
 - Combine with `#[Nonce]` and `#[RequireCapabilities]` for security
 - Nonce, capability and `can_run` checks run before the cache is read, so a cached reply never skips them
 - Cached responses bypass action execution entirely

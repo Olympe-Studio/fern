@@ -12,7 +12,11 @@ Fern provides three utility classes: `Cache` for in-memory and persistent cachin
 
 A two-level caching system with:
 1. **In-memory cache** - Fast, request-scoped storage
-2. **Persistent cache** - Survives across requests via WordPress options
+2. **Persistent cache** - Survives across requests, one entry per key:
+   - with a persistent object cache (Redis, Memcached: `wp_using_ext_object_cache()`), an entry of the `fern-cache` group of the object cache, never written to the database;
+   - without one, a transient of its own, `fern_cache_` followed by the MD5 of the key, with an expiration, so WordPress does not autoload it.
+
+A read costs only the entry it reads, a write writes only its entry, immediately. Nothing is loaded at boot.
 
 ### Quick Start
 
@@ -40,7 +44,9 @@ $stats = $getStats();
 | Constant | Value | Description |
 |----------|-------|-------------|
 | `DEFAULT_EXPIRATION` | `14400` | Default TTL: 4 hours (in seconds) |
-| `PERSISTENT_CACHE_OPTION` | `'fern:core:persistent_cache'` | WordPress option name |
+| `GROUP` | `'fern-cache'` | Object cache group of the persistent entries |
+| `TRANSIENT_PREFIX` | `'fern_cache_'` | Prefix of the transient name of a persistent entry, followed by the MD5 of its key |
+| `PERSISTENT_CACHE_OPTION` | `'fern:core:persistent_cache'` | The option where Fern 2.x kept every persistent entry, loaded on every request. Fern deletes it at boot |
 
 ### Methods
 
@@ -54,6 +60,8 @@ Retrieves a value from cache.
 | `$key` | `string` | Yes | Cache key |
 
 **Returns:** `mixed` - Cached value or `null` if not found/expired
+
+A key missing from memory is read from the persistent storage (one object cache read, or the transient's row without a persistent object cache), then kept in memory for the rest of the request.
 
 **Example:**
 ```php
@@ -74,7 +82,7 @@ Stores a value in cache.
 | `$key` | `string` | Yes | - | Cache key |
 | `$value` | `mixed` | Yes | - | Value to cache |
 | `$persist` | `bool` | No | `false` | Save to persistent cache |
-| `$expiration` | `int` | No | `14400` | TTL in seconds |
+| `$expiration` | `int` | No | `14400` | TTL in seconds. Under 1, the value stays in memory only (a transient without expiration would be autoloaded) |
 
 **Example:**
 ```php
@@ -125,7 +133,7 @@ $getReport = Cache::useMemo(
 );
 $report = $getReport();
 
-// Memoize database query
+// Memoize database query, kept for one hour
 $getProducts = Cache::useMemo(
     function() {
         return Timber::get_posts([
@@ -133,34 +141,46 @@ $getProducts = Cache::useMemo(
             'posts_per_page' => -1,
         ]);
     },
-    [wp_cache_get_last_changed('posts')], // Invalidate when posts change
+    ['products', $category], // Same values on every request
+    expiration: 3600,
     persist: true
 );
 $products = $getProducts();
 ```
 
+A persisted memo is only found again when its dependencies are the same on the next request. Do not use `wp_cache_get_last_changed('posts')` as a dependency: without a persistent object cache, it changes on every request, so every request computes the value again and stores one more entry. To refresh a value when the content changes, use a key of your own and `Cache::delete()` (see [Invalidating on update](#invalidating-on-update)).
+
+A callback that returns `null` is memoized like any other value: it runs once for the life of its entry.
+
+#### `Cache::delete(string $key): void`
+
+Deletes one entry from memory and from the persistent storage.
+
+**Parameters:**
+| Name | Type | Required | Description |
+|------|------|----------|-------------|
+| `$key` | `string` | Yes | Cache key |
+
+**Example:**
+```php
+Cache::delete('api_result');
+
+// A #[CacheReply] entry, by its key
+Cache::delete('fern:action:cache:my_custom_key:user:7');
+```
+
 #### `Cache::flush(): void`
 
-Clears all caches (in-memory and persistent).
+Clears the in-memory cache and every persistent entry Fern stored:
+- with a persistent object cache, the `fern-cache` group (`wp_cache_flush_group()`); a backend that cannot flush one group has its whole object cache flushed (`wp_cache_flush()`);
+- without one, every `fern_cache_*` transient, in one SQL query.
+
+Entries of `#[CacheReply]` go too. To drop one entry, prefer `Cache::delete()`.
 
 **Example:**
 ```php
 // Clear all cached data
 Cache::flush();
-
-// Typical use: after data updates
-update_option('site_settings', $newSettings);
-Cache::flush();
-```
-
-#### `Cache::save(): void`
-
-Saves persistent cache to WordPress options. Called automatically on shutdown.
-
-**Example:**
-```php
-// Usually not needed, but can force save
-Cache::save();
 ```
 
 ### Cache Behavior
@@ -168,13 +188,12 @@ Cache::save();
 ```
 Request 1:
 ├─ Cache::set('key', $value)           → In-memory only
-├─ Cache::set('key', $value, true)     → In-memory + persistent
-└─ [shutdown]                          → Persistent cache saved to DB
+└─ Cache::set('key', $value, true)     → In-memory + its own persistent entry, written now
 
 Request 2:
-├─ Cache::get('key')                   → Checks in-memory, then persistent
-├─ Expired items                       → Automatically removed
-└─ [shutdown]                          → Dirty cache saved to DB
+├─ Cache::get('key')                   → Checks in-memory, then reads this one entry
+├─ Expired entries                     → Gone (the object cache or WordPress expires them)
+└─ Cache::delete('key')                → Removed from memory and from the persistent storage
 ```
 
 ### Common Patterns
@@ -205,6 +224,20 @@ if ($stats === null) {
 }
 
 return $stats;
+```
+
+#### Invalidating on update
+
+```php
+$products = Cache::get('products:all');
+
+if ($products === null) {
+    $products = Timber::get_posts(['post_type' => 'product', 'posts_per_page' => -1]);
+    Cache::set('products:all', $products, persist: true, expiration: 3600);
+}
+
+// Elsewhere, at boot
+add_action('save_post_product', fn() => Cache::delete('products:all'));
 ```
 
 #### Request-Scoped Cache
@@ -537,4 +570,4 @@ try {
 
 - [Core Classes](./core.md) - Singleton pattern used by Cache
 - [HTTP Layer](./http.md) - Reply uses JSON encoding
-- [WordPress Integration](./wordpress.md) - Cache uses WordPress options
+- [WordPress Integration](./wordpress.md) - Cache uses WordPress transients or the object cache

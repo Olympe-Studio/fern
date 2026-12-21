@@ -38,6 +38,7 @@
 ### Cache
 - `Cache::set(key,val,persist,ttl)` - store
 - `Cache::get(key)` - retrieve
+- `Cache::delete(key)` - remove one entry
 - `Cache::useMemo(fn,deps,ttl)` - memoize
 
 ### JSON
