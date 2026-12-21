@@ -51,6 +51,44 @@ describe('construction / validation', function (): void {
         ->toThrow(InvalidArgumentException::class, 'Invalid configuration for remote rendering engine');
   });
 
+  it('warns once a day when it renders in clear HTTP to a host that is not local', function (): void {
+    FakeWpCacheStorage::install(true);
+    Functions\when('current_time')->justReturn('now');
+    $root = sys_get_temp_dir() . '/fern-remote-' . uniqid('', true);
+    Config::getInstance()->setConfig(['root' => $root]);
+
+    makeRemote(['protocol' => 'http']);
+    makeRemote(['protocol' => 'http']);
+    $log = (string) file_get_contents(Logger::getLogFilePath());
+
+    expect(substr_count($log, 'WARNING'))->toBe(1)
+      ->and($log)->toContain('http://render.example.com:3000');
+
+    exec('rm -rf ' . escapeshellarg($root));
+  });
+
+  it('does not warn about clear HTTP to a local host, nor about HTTPS', function (array $config): void {
+    FakeWpCacheStorage::install(true);
+    Functions\when('current_time')->justReturn('now');
+    $root = sys_get_temp_dir() . '/fern-remote-' . uniqid('', true);
+    Config::getInstance()->setConfig(['root' => $root]);
+
+    makeRemote($config);
+
+    expect(Logger::getLogFilePath())->not->toBeFile();
+
+    exec('rm -rf ' . escapeshellarg($root));
+  })->with([
+    'a Docker service' => [['protocol' => 'http', 'host' => 'bun']],
+    'localhost' => [['protocol' => 'http', 'host' => 'localhost']],
+    'a .localhost name' => [['protocol' => 'http', 'host' => 'astro.localhost']],
+    'a .internal name' => [['protocol' => 'http', 'host' => 'render.internal']],
+    'the loopback' => [['protocol' => 'http', 'host' => '127.0.0.1']],
+    'a private IPv4' => [['protocol' => 'http', 'host' => '10.0.0.5']],
+    'the IPv6 loopback' => [['protocol' => 'http', 'host' => '[::1]']],
+    'HTTPS to a public host' => [['protocol' => 'https', 'host' => 'render.example.com']],
+  ]);
+
   it('boot is a no-op', function (): void {
     $engine = makeRemote();
 
@@ -67,7 +105,7 @@ describe('render success', function (): void {
         ->with('https://render.example.com:3000/home', Mockery::on(static fn (array $args): bool => $args['body'] === '{"ctx":{"a":1}}'
             && $args['timeout'] === 2.5
             && $args['headers'] === ['Content-Type' => 'application/json']
-            && $args['sslverify'] === false))
+            && $args['sslverify'] === true))
         ->andReturn(['body' => '<html>ok</html>']);
 
     Functions\expect('wp_remote_retrieve_body')
@@ -80,15 +118,15 @@ describe('render success', function (): void {
     expect($engine->render('home', ['ctx' => ['a' => 1]]))->toBe('<html>ok</html>');
   });
 
-  it('honours the sslverify config flag', function (): void {
+  it('skips the certificate check when sslverify is false', function (): void {
     Functions\expect('wp_remote_post')
         ->once()
-        ->with(Mockery::any(), Mockery::on(static fn (array $args): bool => $args['sslverify'] === true))
+        ->with(Mockery::any(), Mockery::on(static fn (array $args): bool => $args['sslverify'] === false))
         ->andReturn(['k' => 'v']);
 
     Functions\when('wp_remote_retrieve_body')->justReturn('body');
 
-    $engine = makeRemote(['sslverify' => true]);
+    $engine = makeRemote(['sslverify' => false]);
 
     expect($engine->render('page', []))->toBe('body');
   });
@@ -373,7 +411,8 @@ describe('blocks rendered in parallel', function (): void {
       ->and(array_values(Requests::$rounds[0]['requests']))->toBe([
         ['url' => 'https://render.example.com:3000/blocks/Hero', 'headers' => ['Content-Type' => 'application/json'], 'data' => '{"ctx":{"a":1}}', 'type' => 'POST'],
         ['url' => 'https://render.example.com:3000/blocks/Faq', 'headers' => ['Content-Type' => 'application/json'], 'data' => '{"ctx":{"a":1}}', 'type' => 'POST'],
-      ]);
+      ])
+      ->and(Requests::$rounds[0]['options']['verify'])->toBeTrue();
   });
 
   it('gives a cached block right away, and keeps the blocks it renders in parallel', function (): void {

@@ -213,7 +213,9 @@ use Fern\Core\Services\Views\Engines\Remote;
 | `protocol` | `string` | Required | `http` or `https` |
 | `host` | `string` | Required | Host of the rendering service |
 | `port` | `int` | Required | Port of the rendering service |
-| `sslverify` | `bool` | `false` | Verify the TLS certificate of the service |
+| `sslverify` | `bool` | `true` | Verify the TLS certificate of the service (`https`); `false` for a self-signed certificate |
+
+Plain `http` suits a service on the same machine or private network: a name without a dot (a Docker service like `bun`), `localhost`, a `*.localhost` or `*.internal` name, a loopback or private IP. To any other host, Fern logs a warning once a day: the renders, and the data sent with them, travel in clear; use `https`.
 
 The request timeout (2.5 s) and headers (`Content-Type: application/json`) come from the `fern:core:views:engines:remote_timeout` and `fern:core:views:engines:remote_headers` filters. An answer outside 2xx throws an `InvalidArgumentException`.
 

@@ -50,10 +50,11 @@ sig: `renderBlock(str $block, arr $data=[]): str`
 sig: `boot(): void`
 
 # Remote engine
-sig: `new Remote(['protocol'=>'http','host'=>'bun','port'=>3000,'sslverify'=>false])`
+sig: `new Remote(['protocol'=>'http','host'=>'bun','port'=>3000,'sslverify'=>true])`
 desc: POST JSON data to `<protocol>://<host>:<port>/<template>`, returns the HTML; non-2xx -> InvalidArgumentException
 filters: `fern:core:views:engines:remote_timeout` (float, 2.5)|`fern:core:views:engines:remote_headers` (arr)|`fern:core:views:engines:remote_cache_ttl` (int $ttl=3600, str $view, arr $data; 0 = no cache)|`fern:core:views:engines:remote_parallel` (bool, false)
 notes:
+- `sslverify` default true (https cert checked; false for self-signed). `http` to a non-local host (local = no dot, localhost, *.localhost, *.internal, loopback/private IP) -> Logger::warning once a day
 - Block cache: `Views::render($view,$data,true)` (blocks, shortcodes) kept in the persistent Cache, prod only; key = view + all data sent (ctx included) + URL + headers; pages, empty answers and errors never cached
 - Flush the object cache at deploy of a new render build, or put the build id in a header; ttl 0 for blocks whose HTML depends on more than the data sent; a per-request ctx value (timestamp) makes every block miss
 - Parallel blocks (opt-in): `Filters::on('fern:core:views:engines:remote_parallel','__return_true')`. Inside `the_content` (prio 8 -> do_blocks at 9), `Blocks::renderBlock()` without override prints `<!--fern:remote:…-->` for each uncached block; right after do_blocks one `Requests::request_multiple()` round renders them, then `fern:core:views:result` + `fern:gutenberg:render_block_html` run on the HTML

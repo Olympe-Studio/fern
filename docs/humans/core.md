@@ -96,6 +96,7 @@ Fern::defineConfig([
 - This method triggers `fern:core:before_boot` and `fern:core:after_boot` events
 - After configuration, it calls `\App\App::boot()` automatically
 - The `root` key is required; all other keys are optional
+- `mailer.encryption`: without it, PHPMailer switches to TLS (STARTTLS) when the SMTP server offers it; `tls` or `ssl` force encryption; `none` sends in clear and makes `username` and `password` optional, for a local SMTP like Mailpit or MailHog (`'mailer' => ['from_name' => 'My Site', 'from_address' => 'noreply@example.com', 'host' => 'mailpit', 'port' => 1025, 'encryption' => 'none']`). A server that offers STARTTLS with a self-signed certificate needs `none` or a valid certificate
 - `core.cache_dir` sets the folder of the files Fern generates (routes cache, `includes.php`, `blocks-manifest.php`); by default `wp-content/cache/fern/<hash of the root>/`, created when missing. See [CLI](./cli.md#ferncachewarm) for `wp fern:cache:warm`
 
 ---

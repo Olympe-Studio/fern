@@ -78,8 +78,12 @@ class Remote implements RenderingEngine {
 
     /** @phpstan-ignore-next-line */
     $this->url = $config['protocol'] . '://' . $config['host'] . ':' . $config['port'];
-    $this->sslverify = $config['sslverify'] ?? false;
+    $this->sslverify = $config['sslverify'] ?? true;
     $this->placeholder = '<!--fern:remote:' . bin2hex(random_bytes(4)) . ':';
+
+    if (strtolower($config['protocol'] ?? '') === 'http' && !self::isLocalHost($config['host'] ?? '')) {
+      $this->warnClearHttp();
+    }
   }
 
   /**
@@ -353,6 +357,32 @@ class Remote implements RenderingEngine {
     }
 
     return wp_remote_retrieve_body($response);
+  }
+
+  /**
+   * Whether a host is on this machine or its private network: a name without a dot (a Docker service), localhost, a
+   * .localhost or .internal name, or a loopback, private or reserved IP
+   */
+  private static function isLocalHost(string $host): bool {
+    $host = strtolower(trim($host, '[]'));
+
+    if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+      return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE) === false;
+    }
+
+    return !str_contains($host, '.') || str_ends_with($host, '.localhost') || str_ends_with($host, '.internal');
+  }
+
+  /**
+   * Log, once a day, that the renders travel in clear over a network
+   */
+  private function warnClearHttp(): void {
+    $warned = 'fern:core:views:engines:remote_clear_http:' . md5($this->url);
+
+    if (Cache::get($warned) === null) {
+      Cache::set($warned, true, true, 86400);
+      Logger::warning("The Remote rendering engine sends its renders in clear HTTP to {$this->url}, which is not a local host: use https.");
+    }
   }
 
   /**
