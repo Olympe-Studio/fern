@@ -4,20 +4,31 @@ use Brain\Monkey\Functions;
 use Fern\Core\Config;
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Services\Controller\ControllerResolver;
+use Fern\Core\Testing\FernTest;
+use Fern\Core\Testing\TestRequest;
+use Tests\Fixtures\FakeWpCacheStorage;
 
 if (!defined('ABSPATH')) {
   define('ABSPATH', '/tmp/fern-test-abspath/');
 }
 
 /**
- * Points the framework root at a throwaway directory and returns it.
+ * Points the framework root at a throwaway directory, with its cache folder inside, and returns it.
  */
 function makeResolverRoot(): string {
   $root = sys_get_temp_dir() . '/fern-resolver-' . uniqid('', true);
   mkdir($root . '/App/Controllers', 0777, true);
-  Config::getInstance()->setConfig(['root' => $root]);
+  mkdir($root . '/cache');
+  useResolverRoot($root);
 
   return $root;
+}
+
+/**
+ * Configures the framework root and its cache folder, `<root>/cache`.
+ */
+function useResolverRoot(string $root): void {
+  Config::getInstance()->setConfig(['root' => $root, 'core' => ['cache_dir' => $root . '/cache']]);
 }
 
 /**
@@ -44,7 +55,7 @@ function removeResolverRoot(string $root): void {
 /**
  * Writes a controller PHP file under App/Controllers and returns its class name.
  *
- * @param array<int, string> $methods Extra public action methods to declare.
+ * @param array<int, string> $methods Extra public action methods to declare, marked #[Action].
  */
 function writeControllerFile(
   string $root,
@@ -55,7 +66,7 @@ function writeControllerFile(
 ): string {
   $methodSource = '';
   foreach ($methods as $method) {
-    $methodSource .= "  public function {$method}(): int { return 1; }\n";
+    $methodSource .= "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function {$method}(): int { return 1; }\n";
   }
 
   $source = <<<PHP
@@ -128,7 +139,7 @@ function writeCacheFile(string $root, array $controllers, ?string $version = nul
     'controllers' => $controllers,
   ];
 
-  $path = $root . '/App/_routes_cache.fern.php';
+  $path = $root . '/cache/routes.php';
   file_put_contents($path, '<?php return ' . var_export($data, true) . ';');
 
   return $path;
@@ -138,7 +149,7 @@ function writeCacheFile(string $root, array $controllers, ?string $version = nul
  * Writes an arbitrary cache-file body (for malformed / corrupt cache cases).
  */
 function writeRawCacheFile(string $root, string $body): string {
-  $path = $root . '/App/_routes_cache.fern.php';
+  $path = $root . '/cache/routes.php';
   file_put_contents($path, $body);
 
   return $path;
@@ -234,19 +245,11 @@ PHP;
   return 'App\\Controllers\\' . $className;
 }
 
-/**
- * Binds a constructor-less Request instance as the current Request singleton so
- * Request::getCurrent() does not touch WordPress globals.
- */
-function bindFakeRequest(): void {
-  $request = (new ReflectionClass(\Fern\Core\Services\HTTP\Request::class))->newInstanceWithoutConstructor();
-
-  $property = new ReflectionProperty(\Fern\Core\Factory\Singleton::class, '_instances');
-  $instances = $property->getValue();
-  $instances = is_array($instances) ? $instances : [];
-  $instances[\Fern\Core\Services\HTTP\Request::class] = $request;
-  $property->setValue(null, $instances);
-}
+beforeEach(function (): void {
+  // In production, a routes cache file that is missing or stale makes the resolver look for its data in the
+  // persistent cache.
+  FakeWpCacheStorage::install(false);
+});
 
 afterEach(function (): void {
   if (isset($this->resolverRoot) && is_string($this->resolverRoot)) {
@@ -261,6 +264,7 @@ describe('boot', function (): void {
     setResolverDev(true);
     $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
 
     // Guarantee a valid controller is among the declared classes for the scan loop.
     class_exists(\Tests\Fixtures\Controllers\GoodViewController::class);
@@ -271,6 +275,26 @@ describe('boot', function (): void {
 
     expect($resolver->resolve('view', 'good-view'))
       ->toBe(\Tests\Fixtures\Controllers\GoodViewController::class);
+  });
+
+  it('builds the resolver on admin_menu to register the menus of the admin controllers', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    writeHijackAdminController($this->resolverRoot, 'MenuOnUse' . substr(md5(uniqid('', true)), 0, 8), 'menu-on-use');
+    $callbacks = [];
+    Functions\when('add_action')->alias(function (string $hook, callable $callback) use (&$callbacks): bool {
+      $callbacks[$hook] = $callback;
+
+      return true;
+    });
+
+    ControllerResolver::boot();
+
+    Functions\expect('add_menu_page')->once()
+      ->with('Cb Page', 'Cb Menu', 'manage_options', 'menu-on-use', Mockery::type('callable'), '', null);
+
+    ($callbacks['admin_menu'])();
   });
 });
 
@@ -284,13 +308,34 @@ describe('cache file generation', function (): void {
 
     $resolver = makeResolver();
 
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     expect($cacheFile)->toBeFile();
 
     $stats = $resolver->getCacheStats();
     expect($stats['cache_file_exists'])->toBeTrue()
       ->and($stats['cache_file_path'])->toBe($cacheFile)
-      ->and($stats['registry_size'])->toBe(1);
+      ->and($stats['registry_size'])->toBe(1)
+      ->and($this->resolverRoot . '/App/_routes_cache.fern.php')->not->toBeFile();
+  });
+
+  it('ignores and deletes the routes cache Fern 2 wrote in App', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    $class = writeControllerFile($this->resolverRoot, 'Current' . substr(md5(uniqid('', true)), 0, 8), 'current');
+    $legacy = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    file_put_contents($legacy, '<?php return ' . var_export([
+      'metadata' => ['version' => \Fern\Core\Fern::VERSION, 'dependencies' => []],
+      'controllers' => [
+        'App\\Controllers\\Fern2Phantom' => [
+          'type' => 'view', 'handle' => 'phantom', 'traits' => [], 'actions' => [], 'file_path' => $legacy, 'file_mtime' => time(),
+        ],
+      ],
+    ], true) . ';');
+
+    $registry = makeResolver()->getControllerRegistry();
+
+    expect(array_keys($registry))->toBe([$class])
+      ->and($legacy)->not->toBeFile();
   });
 
   it('stores controller metadata (type, handle, actions) in the registry', function (): void {
@@ -319,7 +364,7 @@ describe('cache file generation', function (): void {
 
     makeResolver();
 
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     $data = include $cacheFile;
 
     expect($data)->toBeArray()
@@ -332,7 +377,8 @@ describe('cache file generation', function (): void {
   it('writes an empty registry when there is no controllers directory', function (): void {
     $root = sys_get_temp_dir() . '/fern-resolver-' . uniqid('', true);
     mkdir($root . '/App', 0777, true);
-    Config::getInstance()->setConfig(['root' => $root]);
+    mkdir($root . '/cache');
+    useResolverRoot($root);
     $this->resolverRoot = $root;
 
     Functions\when('wp_mkdir_p')->justReturn(true);
@@ -340,7 +386,35 @@ describe('cache file generation', function (): void {
     $resolver = makeResolver();
 
     expect($resolver->getControllerRegistry())->toBe([])
-      ->and($root . '/App/_routes_cache.fern.php')->toBeFile();
+      ->and($root . '/cache/routes.php')->toBeFile();
+  });
+});
+
+describe('a cache folder PHP cannot write', function (): void {
+  it('scans the controllers once, then reads them from the persistent cache, and says so once', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
+    $class = writeControllerFile($this->resolverRoot, 'Unwritable' . substr(md5(uniqid('', true)), 0, 8), 'unwritable');
+    chmod($this->resolverRoot . '/cache', 0555);
+    $loaded = [];
+
+    $log = logWrittenBy(function () use (&$loaded): void {
+      for ($request = 0; $request < 3; $request++) {
+        \Fern\Core\Factory\Singleton::flushInstances();
+        useResolverRoot($this->resolverRoot);
+        resetResolverStatics();
+        $loaded[] = ControllerResolver::getInstance()->getCacheStats()['registry_loaded'];
+      }
+    });
+
+    chmod($this->resolverRoot . '/cache', 0777);
+
+    expect($loaded)->toBe([false, true, true])
+      ->and(ControllerResolver::getInstance()->resolve('view', 'unwritable'))->toBe($class)
+      ->and(substr_count($log, 'WARNING'))->toBe(1)
+      ->and($log)->toContain('core.cache_dir')
+      ->and($this->resolverRoot . '/cache/routes.php')->not->toBeFile();
   });
 });
 
@@ -435,14 +509,16 @@ describe('resolution by handle and type', function (): void {
     expect($resolver->resolve('view', 'does-not-exist'))->toBeNull();
   });
 
-  it('throws when no default controller is registered', function (): void {
+  it('throws when no default controller is registered, naming the folder it scanned', function (): void {
     $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
 
     $resolver = makeResolver();
 
     expect(fn (): mixed => $resolver->getDefaultController())
-      ->toThrow(ControllerRegistration::class, 'No default controller registered');
+      ->toThrow(ControllerRegistration::class, 'No default controller registered')
+      ->and(fn (): mixed => $resolver->getDefaultController())
+      ->toThrow(ControllerRegistration::class, "`_default` handle in {$this->resolverRoot}/App/Controllers.");
   });
 
   it('has no 404 controller to offer when none is registered', function (): void {
@@ -469,6 +545,33 @@ describe('action lookups', function (): void {
       ->and($resolver->hasAction($class, 'addToCart'))->toBeTrue()
       ->and($resolver->hasAction($class, 'missing'))->toBeFalse();
   });
+
+  it('exposes only the public methods marked #[Action], from the controller, its parent and its traits', function (bool $isDev): void {
+    setResolverDev($isDev);
+    $root = $this->resolverRoot = makeResolverRoot();
+    $unique = 'Marked' . substr(md5(uniqid('', true)), 0, 8);
+    $mark = '#[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]';
+    mkdir($root . '/App/Actions');
+    mkdir($root . '/App/Base');
+    $trait = $root . '/App/Actions/' . $unique . 'Actions.php';
+    file_put_contents($trait, "<?php declare(strict_types=1);\nnamespace App\\Actions;\ntrait {$unique}Actions {\n  {$mark}\n  public function traitAction(): int { return 1; }\n  public function traitHelper(): int { return 1; }\n}\n");
+    $parent = $root . '/App/Base/' . $unique . 'Base.php';
+    file_put_contents($parent, "<?php declare(strict_types=1);\nnamespace App\\Base;\nabstract class {$unique}Base extends \\Fern\\Core\\Factory\\Singleton {\n  {$mark}\n  public function parentAction(): int { return 1; }\n  {$mark}\n  public function overridden(): int { return 1; }\n  public function parentHelper(): int { return 1; }\n}\n");
+    require_once $trait;
+    require_once $parent;
+    $own = "  use \\App\\Actions\\{$unique}Actions;\n  {$mark}\n  public function ownAction(): int { return 1; }\n  public function ownHelper(): int { return 1; }\n  public function overridden(): int { return 2; }\n  {$mark}\n  protected function hidden(): int { return 1; }\n  {$mark}\n  public static function statical(): int { return 1; }\n";
+    file_put_contents($root . '/App/Controllers/' . $unique . '.php', "<?php declare(strict_types=1);\nnamespace App\\Controllers;\nuse Fern\\Core\\Services\\Controller\\Controller;\nuse Fern\\Core\\Services\\HTTP\\Reply;\nuse Fern\\Core\\Services\\HTTP\\Request;\nclass {$unique} extends \\App\\Base\\{$unique}Base implements Controller {\n  public static string \$handle = 'marked';\n{$own}  public function handle(Request \$request): Reply { return new Reply(200, ''); }\n}\n");
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+
+    $resolver = makeResolver();
+    $class = 'App\\Controllers\\' . $unique;
+
+    expect($resolver->getControllerActions($class))->toBe(['ownAction', 'parentAction', 'traitAction'])
+      ->and($resolver->getControllerRegistry()[$class]['actions'])->toBe(['ownAction', 'parentAction', 'traitAction'])
+      ->and($resolver->hasAction($class, 'ownHelper'))->toBeFalse()
+      ->and($resolver->findControllerWithAction('overridden'))->toBeNull();
+  })->with(['production' => false, 'development' => true]);
 
   it('returns an empty action list for an unknown class', function (): void {
     $this->resolverRoot = makeResolverRoot();
@@ -568,7 +671,7 @@ describe('cache freshness and loading', function (): void {
     makeResolver();
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
 
     $reloaded = ControllerResolver::getInstance();
 
@@ -587,13 +690,13 @@ describe('cache freshness and loading', function (): void {
 
     makeResolver();
 
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     $firstCacheMtime = filemtime($cacheFile);
 
     touch($controllerPath, time() + 100);
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     resetResolverStatics();
 
     touch($cacheFile, time() - 50);
@@ -639,7 +742,7 @@ describe('cache dependencies', function (): void {
     clearstatcache();
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     resetResolverStatics();
 
     expect(ControllerResolver::getInstance()->resolve('view', 'second-added'))->toBe($added);
@@ -658,14 +761,14 @@ describe('cache dependencies', function (): void {
     Functions\when('wp_mkdir_p')->justReturn(true);
     makeResolver();
 
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     $resolverFile = (string) (new ReflectionClass(ControllerResolver::class))->getFileName();
     touch($cacheFile, max(filemtime($resolverFile), time()) + 100);
     touch($trait, time() + 60);
     clearstatcache();
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     resetResolverStatics();
 
     expect(ControllerResolver::getInstance()->getCacheStats()['registry_loaded'])->toBeFalse();
@@ -689,6 +792,50 @@ describe('cache dependencies', function (): void {
     expect($output)->toBe('scan,scan,cache,cache');
   });
 
+  it('checks each file of a fresh routes cache once in production', function (): void {
+    setResolverDev(false);
+    $root = $this->resolverRoot = makeResolverRoot();
+    $unique = 'Once' . substr(md5(uniqid('', true)), 0, 8);
+    mkdir($root . '/App/Actions');
+    mkdir($root . '/App/Base');
+    mkdir($root . '/App/Controllers/Shop');
+    $trait = $root . '/App/Actions/' . $unique . 'Actions.php';
+    file_put_contents($trait, "<?php declare(strict_types=1);\nnamespace App\\Actions;\ntrait {$unique}Actions {\n  public function shared(): int { return 1; }\n}\n");
+    $parent = $root . '/App/Base/' . $unique . 'Base.php';
+    file_put_contents($parent, "<?php declare(strict_types=1);\nnamespace App\\Base;\nabstract class {$unique}Base extends \\Fern\\Core\\Factory\\Singleton {\n  public function inherited(): int { return 1; }\n}\n");
+    $child = $root . '/App/Controllers/Shop/' . $unique . 'Child.php';
+    file_put_contents($child, "<?php declare(strict_types=1);\nnamespace App\\Controllers\\Shop;\nuse Fern\\Core\\Services\\Controller\\Controller;\nuse Fern\\Core\\Services\\HTTP\\Reply;\nuse Fern\\Core\\Services\\HTTP\\Request;\nclass {$unique}Child extends \\App\\Base\\{$unique}Base implements Controller {\n  public static string \$handle = 'child';\n  public function handle(Request \$request): Reply { return new Reply(200, ''); }\n}\n");
+    require_once $trait;
+    require_once $parent;
+    writeControllerFile($root, $unique . 'Traited', 'traited', [], "  use \\App\\Actions\\{$unique}Actions;\n");
+    writeControllerFile($root, $unique . 'Plain', 'plain');
+
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    makeResolver();
+
+    \Fern\Core\Factory\Singleton::flushInstances();
+    useResolverRoot($root);
+    resetResolverStatics();
+
+    $resolver = null;
+    $accesses = \Tests\Fixtures\CountingFileWrapper::count(function () use (&$resolver): void {
+      $resolver = ControllerResolver::getInstance();
+    });
+    unset($accesses[$root . '/cache/routes.php']);
+
+    expect($resolver?->getCacheStats()['registry_loaded'])->toBeTrue()
+      ->and($accesses)->toEqual([
+        (string) (new ReflectionClass(\Fern\Core\Factory\Singleton::class))->getFileName() => 1,
+        $root . '/App/Controllers' => 1,
+        $root . '/App/Controllers/Shop' => 1,
+        $child => 1,
+        $parent => 1,
+        $trait => 1,
+        $root . '/App/Controllers/' . $unique . 'Traited.php' => 1,
+        $root . '/App/Controllers/' . $unique . 'Plain.php' => 1,
+      ]);
+  });
+
   it('watches framework files that exist', function (): void {
     $this->resolverRoot = makeResolverRoot();
     Functions\when('wp_mkdir_p')->justReturn(true);
@@ -709,7 +856,7 @@ describe('cache invalidation', function (): void {
     Functions\when('wp_mkdir_p')->justReturn(true);
 
     $resolver = makeResolver();
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     expect($cacheFile)->toBeFile();
 
     $resolver->invalidateCache();
@@ -791,7 +938,7 @@ describe('admin menu registration', function (): void {
     expect($captured)->toBeCallable();
 
     // Invoke the generated callback: it must dispatch the controller's handle().
-    bindFakeRequest();
+    FernTest::setCurrentRequest(new TestRequest());
     $GLOBALS['__fern_admin_cb'] = 0;
     ($captured)();
 
@@ -834,12 +981,12 @@ describe('development cache freshness', function (): void {
 
     // Make the cache unambiguously newer than the framework and controller files
     // so the development freshness scan returns true.
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     $resolverFile = (new ReflectionClass(ControllerResolver::class))->getFileName();
     touch($cacheFile, max(filemtime($resolverFile), filemtime($controllerPath), time()) + 100);
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
 
     $reloaded = ControllerResolver::getInstance();
 
@@ -852,14 +999,15 @@ describe('development cache freshness', function (): void {
     setResolverDev(true);
     $root = sys_get_temp_dir() . '/fern-resolver-' . uniqid('', true);
     mkdir($root . '/App', 0777, true);
-    Config::getInstance()->setConfig(['root' => $root]);
+    mkdir($root . '/cache');
+    useResolverRoot($root);
     $this->resolverRoot = $root;
 
     Functions\when('wp_mkdir_p')->justReturn(true);
     makeResolver();
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $root]);
+    useResolverRoot($root);
 
     $reloaded = ControllerResolver::getInstance();
 
@@ -877,12 +1025,12 @@ describe('development cache freshness', function (): void {
     makeResolver();
 
     // Make the cache older than the real ControllerResolver.php source file.
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     $resolverFile = (new ReflectionClass(ControllerResolver::class))->getFileName();
     touch($cacheFile, filemtime($resolverFile) - 100);
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     resetResolverStatics();
 
     $reloaded = ControllerResolver::getInstance();
@@ -902,14 +1050,14 @@ describe('development cache freshness', function (): void {
     makeResolver();
 
     // Cache newer than framework files, but the controller newer than the cache.
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     $resolverFile = (new ReflectionClass(ControllerResolver::class))->getFileName();
     $base = max(filemtime($resolverFile), time()) + 100;
     touch($cacheFile, $base);
     touch($controllerPath, $base + 100);
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     resetResolverStatics();
 
     $reloaded = ControllerResolver::getInstance();
@@ -930,11 +1078,11 @@ describe('cache file validation', function (): void {
     makeResolver(); // scans + generates; registryLoaded stays false
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     ControllerResolver::getInstance(); // loads from cache; registryLoaded becomes true
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     $third = ControllerResolver::getInstance(); // short-circuits on the loaded registry
 
     expect($third->getCacheStats()['registry_loaded'])->toBeTrue()
@@ -1050,11 +1198,11 @@ describe('cache file validation', function (): void {
     Functions\when('wp_mkdir_p')->justReturn(true);
     makeResolver();
 
-    $cacheFile = $this->resolverRoot . '/App/_routes_cache.fern.php';
+    $cacheFile = $this->resolverRoot . '/cache/routes.php';
     chmod($cacheFile, 0222); // write-only: is_readable() is false, is_writable() is true
 
     \Fern\Core\Factory\Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->resolverRoot]);
+    useResolverRoot($this->resolverRoot);
     resetResolverStatics();
 
     $reloaded = ControllerResolver::getInstance();
@@ -1094,18 +1242,18 @@ describe('cache file validation', function (): void {
 });
 
 describe('generation edge cases', function (): void {
-  it('creates the App directory when it does not exist', function (): void {
+  it('creates the cache folder when it does not exist', function (): void {
     setResolverDev(false);
     $root = sys_get_temp_dir() . '/fern-resolver-' . uniqid('', true);
     mkdir($root, 0777, true);
-    Config::getInstance()->setConfig(['root' => $root]);
+    useResolverRoot($root);
     $this->resolverRoot = $root;
 
     Functions\when('wp_mkdir_p')->alias(fn (string $dir): bool => is_dir($dir) || mkdir($dir, 0777, true));
 
     makeResolver();
 
-    expect($root . '/App/_routes_cache.fern.php')->toBeFile();
+    expect($root . '/cache/routes.php')->toBeFile();
   });
 
   it('skips a scanned file whose class is not a Controller', function (): void {
@@ -1170,5 +1318,176 @@ describe('reflection and type caches', function (): void {
 
     expect($resolver->resolve('view', 'good-view'))
       ->toBe(\Tests\Fixtures\Controllers\GoodViewController::class);
+  });
+});
+
+describe('action attributes on the development scan', function (): void {
+  /**
+   * Writes a controller with one action carrying the given attribute line.
+   */
+  function writeAttributedController(string $root, string $prefix, string $attribute): string {
+    $action = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  {$attribute}\n  public function guarded(): int { return 1; }\n";
+
+    return writeControllerFile($root, $prefix . substr(md5(uniqid('', true)), 0, 8), 'attributed', [], $action);
+  }
+
+  it('throws in development when an action attribute names a class that does not exist, and suggests the import', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    // No `use` for Nonce in the generated controller: the name resolves to App\Controllers\Nonce.
+    writeAttributedController($this->resolverRoot, 'Unimported', "#[Nonce('save')]");
+
+    expect(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'App\\Controllers\\Nonce')
+      ->and(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'use Fern\\Core\\Services\\Actions\\Attributes\\Nonce;');
+  });
+
+  it('throws in development when #[Action] names another class, which leaves the method out of the actions', function (string $attribute, string $named): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    writeControllerFile($this->resolverRoot, 'Misnamed' . substr(md5(uniqid('', true)), 0, 8), 'misnamed', [], "  {$attribute}\n  public function save(): int { return 1; }\n");
+
+    expect(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, "::save() names {$named}")
+      ->and(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'use Fern\\Core\\Services\\Actions\\Attributes\\Action;');
+  })->with([
+    'no use line' => ['#[Action]', 'App\\Controllers\\Action'],
+    'the request class' => ['#[\\Fern\\Core\\Services\\Actions\\Action]', 'Fern\\Core\\Services\\Actions\\Action'],
+  ]);
+
+  it('throws in development when #[RequireCapabilities] lists no capability', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    writeAttributedController($this->resolverRoot, 'NoCapability', '#[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities([])]');
+
+    expect(fn (): ControllerResolver => makeResolver())
+      ->toThrow(ControllerRegistration::class, 'no capability');
+  });
+
+  it('accepts in development an existing attribute that has no handler', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    $class = writeAttributedController($this->resolverRoot, 'Deprecated', '#[\\Deprecated]');
+
+    expect(makeResolver()->hasAction($class, 'guarded'))->toBeTrue();
+  });
+
+  it('does not throw in production, where the request refuses the action instead', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    $class = writeAttributedController($this->resolverRoot, 'UnimportedProd', "#[Nonce('save')]");
+
+    expect(makeResolver()->hasAction($class, 'guarded'))->toBeTrue();
+  });
+});
+
+describe('wiring diagnostics of the controllers folder', function (): void {
+  /**
+   * What the Logger wrote so far (its folder depends on WP_DEBUG_LOG, which another test file may define).
+   */
+  function resolverLog(): string {
+    $path = \Fern\Core\Logger\Logger::getLogFilePath();
+
+    return is_file($path) ? (string) file_get_contents($path) : '';
+  }
+
+  /**
+   * Writes a PHP file under App/Controllers with the given body after the namespace line, and returns its path.
+   */
+  function writeControllersFolderFile(string $root, string $fileName, string $body): string {
+    $path = $root . '/App/Controllers/' . $fileName . '.php';
+    file_put_contents($path, "<?php declare(strict_types=1);\nnamespace App\\Controllers;\n{$body}\n");
+
+    return $path;
+  }
+
+  beforeEach(function (): void {
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
+  });
+
+  it('warns in development about a class of the folder that does not implement Controller, naming it and its file', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $class = 'NotWired' . substr(md5(uniqid('', true)), 0, 8);
+    $path = writeControllersFolderFile($this->resolverRoot, $class, "class {$class} extends \\Fern\\Core\\Factory\\Singleton {\n  public static string \$handle = 'not-wired';\n}");
+
+    makeResolver();
+
+    expect(resolverLog())->toContain("WARNING]: App\\Controllers\\{$class} ({$path}) does not implement");
+  });
+
+  it('says nothing about an abstract class or a trait kept next to the controllers', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    writeControllersFolderFile($this->resolverRoot, 'BaseShared' . $suffix, "abstract class BaseShared{$suffix} extends \\Fern\\Core\\Factory\\Singleton {}");
+    writeControllersFolderFile($this->resolverRoot, 'SharedActions' . $suffix, "trait SharedActions{$suffix} {\n  public function shared(): int { return 1; }\n}");
+
+    makeResolver();
+
+    expect(resolverLog())->not->toContain($suffix);
+  });
+
+  it('warns in development when two controllers declare the same handle, naming both and their files', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    $first = writeControllerFile($this->resolverRoot, 'TwinA' . $suffix, 'twin');
+    $second = writeControllerFile($this->resolverRoot, 'TwinB' . $suffix, 'twin');
+    writeControllerFile($this->resolverRoot, 'Single' . $suffix, 'single');
+    $folder = $this->resolverRoot . '/App/Controllers/';
+
+    makeResolver();
+    $warnings = array_values(array_filter(explode(PHP_EOL, resolverLog()), fn (string $line): bool => str_contains($line, $suffix)));
+
+    expect($warnings)->toHaveCount(1)
+      ->and($warnings[0])->toContain('`twin`')
+      ->toContain("{$first} ({$folder}TwinA{$suffix}.php)")
+      ->toContain("{$second} ({$folder}TwinB{$suffix}.php)");
+  });
+
+  it('warns in development when the class of a file is not named after it, naming the class and the file', function (): void {
+    setResolverDev(true);
+    $this->resolverRoot = makeResolverRoot();
+    $suffix = substr(md5(uniqid('', true)), 0, 8);
+    $path = writeControllersFolderFile($this->resolverRoot, 'Home' . $suffix, "class HomePage{$suffix} extends \\Fern\\Core\\Factory\\Singleton implements \\Fern\\Core\\Services\\Controller\\Controller {\n  public static string \$handle = 'home';\n  public function handle(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { return new \\Fern\\Core\\Services\\HTTP\\Reply(200, ''); }\n}");
+    $empty = writeControllersFolderFile($this->resolverRoot, 'Helpers' . $suffix, 'function helper' . $suffix . '(): void {}');
+
+    makeResolver();
+
+    expect(resolverLog())->toContain("WARNING]: {$path} declares App\\Controllers\\HomePage{$suffix}, not App\\Controllers\\Home{$suffix}")
+      ->toContain("WARNING]: {$empty} declares no class, not App\\Controllers\\Helpers{$suffix}");
+  });
+
+  it('says nothing in production', function (): void {
+    setResolverDev(false);
+    $this->resolverRoot = makeResolverRoot();
+    $class = 'NotWiredProd' . substr(md5(uniqid('', true)), 0, 8);
+    writeControllersFolderFile($this->resolverRoot, $class, "class {$class} {}");
+
+    makeResolver();
+
+    expect(resolverLog())->not->toContain($class);
+  });
+});
+
+describe('cart actions of WooCartActions', function (): void {
+  it('exposes the cart actions of WooCartActions, which carry #[Action]', function (): void {
+    $this->resolverRoot = makeResolverRoot();
+    Functions\when('wp_mkdir_p')->justReturn(true);
+    $class = writeControllerFile($this->resolverRoot, 'Shop' . substr(md5(uniqid('', true)), 0, 8), 'shop', [], "  use \\Fern\\Core\\Services\\Woo\\WooCartActions;\n");
+
+    expect(makeResolver()->getControllerActions($class))->toBe([
+      'addToCart', 'applyCoupon', 'batchAddToCart', 'clearCart', 'getCartContents', 'getEcommerceContent',
+      'getInitialState', 'removeCoupon', 'removeFromCart', 'updateCartItem', 'updateCartItemQuantity', 'validateCoupon',
+    ]);
   });
 });

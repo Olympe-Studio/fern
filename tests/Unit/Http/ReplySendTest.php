@@ -15,20 +15,27 @@ namespace Fern\Core\Services\HTTP {
 
 namespace {
 
+use Brain\Monkey\Actions;
+use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Fern\Core\Errors\ReplyParsingError;
-use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\HTTP\Reply;
-use Fern\Core\Services\HTTP\Request;
-use Tests\Fixtures\FakeRequest;
+use Fern\Core\Testing\FernTest;
+use Fern\Core\Testing\TestRequest;
 
 /**
- * Reply subclass whose terminate() seam throws instead of exiting, so send()
- * and redirect() can be exercised in-process.
+ * Reply subclass whose terminate() seam throws instead of exiting, and whose finishRequest() seam records the call
+ * instead of closing the connection, so send() and redirect() can be exercised in-process.
  */
 final class TerminatingReply extends Reply {
+  public bool $finished = false;
+
   protected function terminate(): never {
     throw new RuntimeException('terminated');
+  }
+
+  protected function finishRequest(): void {
+    $this->finished = true;
   }
 
   protected function outputBufferFloor(): int {
@@ -51,23 +58,15 @@ final class FlooredReply extends Reply {
   protected function terminate(): never {
     throw new RuntimeException('terminated');
   }
+
+  protected function finishRequest(): void {}
 }
 
 /**
- * Request double that lets each test control isAction().
+ * Makes the current request an action request or a page request.
  */
-final class ActionAwareRequest extends FakeRequest {
-  public function __construct(private bool $action = false) {}
-
-  public function isAction(): bool {
-    return $this->action;
-  }
-}
-
 function bindRequest(bool $isAction): void {
-  $fake = new ActionAwareRequest($isAction);
-  (new ReflectionProperty(Singleton::class, '_instances'))
-    ->setValue(null, [Request::class => $fake]);
+  FernTest::setCurrentRequest($isAction ? TestRequest::action('save') : TestRequest::page());
 }
 
 /**
@@ -234,7 +233,30 @@ describe('send', function (): void {
     $result = captureSend($reply);
 
     expect($result['output'])->toBe('')
+      ->and($reply->finished)->toBeFalse()
       ->and($result['terminated'])->toBeFalse();
+  });
+
+  it('keeps the connection of a page open through the shutdown hooks by default', function (): void {
+    bindRequest(false);
+    $reply = new TerminatingReply(200, '<p>hi</p>', 'text/html');
+    Filters\expectApplied('fern:core:reply:finish_request')->once()->with(false, $reply);
+
+    $result = captureSend($reply);
+
+    expect($reply->finished)->toBeFalse()
+      ->and($result['terminated'])->toBeTrue();
+  });
+
+  it('keeps the connection of an action reply open through the shutdown hooks, even when the site opts in', function (): void {
+    bindRequest(true);
+    $reply = new TerminatingReply(200, ['ok' => true]);
+    Filters\expectApplied('fern:core:reply:finish_request')->zeroOrMoreTimes()->andReturn(true);
+
+    $result = captureSend($reply);
+
+    expect($reply->finished)->toBeFalse()
+      ->and($result['terminated'])->toBeTrue();
   });
 
   it('overrides the body with the data passed to send()', function (): void {
@@ -268,14 +290,19 @@ describe('send', function (): void {
       ->and($reply->getBody())->toBe([]);
   });
 
-  it('finishes the FastCGI request on the action exit path', function (): void {
-    bindRequest(true);
-    Functions\when('fastcgi_finish_request')->justReturn(null);
-    $reply = new TerminatingReply(200, ['ok' => true]);
+  it('hands a page to the client after has_been_sent, before the shutdown hooks, when the site opts in', function (): void {
+    bindRequest(false);
+    $reply = new TerminatingReply(200, '<p>hi</p>');
+    Filters\expectApplied('fern:core:reply:finish_request')->once()->with(false, $reply)->andReturn(true);
+    $finishedWhenSent = null;
+    Actions\expectDone('fern:core:reply:has_been_sent')->once()->whenHappen(static function () use ($reply, &$finishedWhenSent): void {
+      $finishedWhenSent = $reply->finished;
+    });
 
     $result = captureSend($reply);
 
-    expect(function_exists('fastcgi_finish_request'))->toBeTrue()
+    expect($finishedWhenSent)->toBeFalse()
+      ->and($reply->finished)->toBeTrue()
       ->and($result['terminated'])->toBeTrue();
   });
 });
@@ -295,11 +322,12 @@ describe('applyTrailers', function (): void {
 });
 
 describe('redirect', function (): void {
-  it('calls wp_safe_redirect then terminates', function (): void {
+  it('calls wp_safe_redirect then terminates, after the shutdown hooks even when the site opts in to finish early', function (): void {
     bindRequest(false);
+    $reply = new TerminatingReply(302, '', 'text/html');
+    Filters\expectApplied('fern:core:reply:finish_request')->zeroOrMoreTimes()->andReturn(true);
     Functions\expect('wp_safe_redirect')->once()->with('/target', 302)->andReturn(true);
 
-    $reply = new TerminatingReply(302, '', 'text/html');
     $terminated = false;
 
     try {
@@ -308,7 +336,8 @@ describe('redirect', function (): void {
       $terminated = $e->getMessage() === 'terminated';
     }
 
-    expect($terminated)->toBeTrue();
+    expect($reply->finished)->toBeFalse()
+      ->and($terminated)->toBeTrue();
   });
 
   it('redirects with a 302 when the reply keeps its default 200 status', function (): void {
@@ -345,7 +374,8 @@ describe('redirect', function (): void {
       $terminated = $e->getMessage() === 'terminated';
     }
 
-    expect($terminated)->toBeFalse();
+    expect($terminated)->toBeFalse()
+      ->and($reply->finished)->toBeFalse();
   });
 });
 

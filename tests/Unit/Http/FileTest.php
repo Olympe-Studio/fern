@@ -20,6 +20,17 @@ namespace Fern\Core\Services\HTTP {
       return \function_exists($function);
     }
   }
+
+  /*
+   * Local shim for is_uploaded_file() inside the File namespace: a temporary file
+   * a test registered in $GLOBALS['__fern_uploaded_files'] stands for a file PHP
+   * received in an HTTP upload, which no CLI process can create.
+   */
+  if (!function_exists('Fern\\Core\\Services\\HTTP\\is_uploaded_file')) {
+    function is_uploaded_file(string $filename): bool {
+      return isset($GLOBALS['__fern_uploaded_files'][$filename]) || \is_uploaded_file($filename);
+    }
+  }
 }
 
 namespace {
@@ -35,7 +46,20 @@ it('exposes its constants via the correct autoloadable namespace', function (): 
     ->and(FileConstants::class)->toBe('Fern\Core\Services\HTTP\FileConstants');
 });
 
+/**
+ * A temporary file standing for one PHP received in an HTTP upload.
+ */
 function makeTmpFile(string $contents = 'hello world'): string {
+  $path = makeLocalFile($contents);
+  $GLOBALS['__fern_uploaded_files'][$path] = true;
+
+  return $path;
+}
+
+/**
+ * A file already on the server, that no HTTP upload brought.
+ */
+function makeLocalFile(string $contents = 'hello world'): string {
   $path = tempnam(sys_get_temp_dir(), 'fern-file-test-');
   file_put_contents($path, $contents);
 
@@ -431,6 +455,18 @@ describe('upload validation (canUpload branches)', function (): void {
 
     expect(fn (): null => $file->upload())
       ->toThrow(FileHandlingError::class, 'File type not allowed. Received : image/png');
+  });
+
+  it('refuses a file that no HTTP upload brought, leaving it in place', function (): void {
+    $local = makeLocalFile('plain text content');
+    $file = new File('doc', 'note.txt', '', 'text/plain', $local, UPLOAD_ERR_OK, 18);
+    Functions\expect('wp_handle_upload')->never();
+
+    expect(fn (): null => $file->upload())
+      ->toThrow(FileHandlingError::class, 'File was not uploaded through HTTP.')
+      ->and(file_get_contents($local))->toBe('plain text content');
+
+    unlink($local);
   });
 
   it('rejects a file whose real MIME type is not allowed', function (): void {

@@ -6,10 +6,11 @@ namespace Fern\Core\Services\Controller;
 
 use Fern\Core\Errors\ControllerRegistration;
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Logger\Logger;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\HTTP\Request;
-use Fern\Core\Utils\Autoloader;
+use Fern\Core\Utils\GeneratedFiles;
 use Fern\Core\Utils\Types;
-use Fern\Core\Utils\Utils;
 use Fern\Core\Wordpress\Events;
 use Fern\Core\Wordpress\Filters;
 use ReflectionClass;
@@ -66,8 +67,8 @@ class ControllerResolver extends Singleton {
    */
   private static array $controllerTypeCache = [];
 
-  /** @var string Cache file name */
-  private const CACHE_FILE_NAME = '_routes_cache.fern.php';
+  /** @var string The routes cache of Fern 2, in the theme: ignored, and deleted when a new cache is written */
+  private const LEGACY_CACHE_FILE = '/App/_routes_cache.fern.php';
 
   /** @var string Cache file path */
   private string $cacheFilePath;
@@ -83,9 +84,19 @@ class ControllerResolver extends Singleton {
   private static bool $registryLoaded = false;
 
   /**
+   * @var bool Whether boot() ran: the resolver then also registers, in development, the controllers declared elsewhere
+   */
+  private static bool $booted = false;
+
+  /**
    * @var array<string, int> Files the scanned controllers are built from (classes, parents, traits) and the controller directories, with their mtimes
    */
   private array $dependencies = [];
+
+  /**
+   * @var array<int, string> Wiring mistakes the last scan of the controllers folder found
+   */
+  private array $diagnostics = [];
 
   public function __construct() {
     parent::__construct();
@@ -98,49 +109,43 @@ class ControllerResolver extends Singleton {
       self::TYPE_404 => null,
     ];
 
-    $this->cacheFilePath = Fern::getRoot() . '/App/' . self::CACHE_FILE_NAME;
+    $this->cacheFilePath = GeneratedFiles::path(GeneratedFiles::ROUTES);
 
     // Auto-load registry in BOTH development and production
     $this->autoLoadRegistry();
+
+    // In development, when the registry was not loaded from the cache, also register the controllers declared elsewhere
+    if (self::$booted && Fern::isDev() && (self::$controllerRegistry === [] || !self::$registryLoaded)) {
+      foreach (get_declared_classes() as $className) {
+        $this->processClass($className);
+      }
+    }
   }
 
   /**
-   * Auto-load registry with optimized cache handling
+   * Loads the registry from the routes cache when it is fresh, else scans the controllers and rewrites the cache.
    */
   private function autoLoadRegistry(): void {
-    $cacheExists = file_exists($this->cacheFilePath);
-
-    // In production, prefer cache loading over regeneration
-    if (!Fern::isDev() && $cacheExists) {
-      if ($this->loadRegistryFromCacheFile()) {
-        return;
-      }
+    // In development, a framework or controller file newer than the cache also makes it stale.
+    if ((!Fern::isDev() || $this->isCacheFresh()) && $this->loadRegistryFromCacheFile()) {
+      return;
     }
 
-    // In development or when cache is missing/invalid
-    if ($cacheExists && $this->isCacheFresh()) {
-      if ($this->loadRegistryFromCacheFile()) {
-        return;
-      }
+    // A cache folder PHP cannot write: the routes are in the persistent cache.
+    if (!Fern::isDev() && $this->loadRegistry(GeneratedFiles::fallback(GeneratedFiles::ROUTES))) {
+      return;
     }
 
-    // Only regenerate when absolutely necessary
     $this->scanAndCacheControllers();
     $this->generateCacheFile();
   }
 
   /**
-   * Check if cache is fresh (optimized for production)
+   * Whether no framework or controller file is newer than the routes cache (development only).
    */
   private function isCacheFresh(): bool {
     if (!file_exists($this->cacheFilePath)) {
       return false;
-    }
-
-    // In production, trust the cache exists and is valid
-    // This eliminates expensive filesystem scanning
-    if (!Fern::isDev()) {
-      return true;
     }
 
     $cacheTime = filemtime($this->cacheFilePath);
@@ -153,7 +158,7 @@ class ControllerResolver extends Singleton {
     }
 
     // Only perform expensive file checking in development
-    $controllerDir = Fern::getRoot() . '/App/Controllers';
+    $controllerDir = self::controllersDir();
     if (!is_dir($controllerDir)) {
       return true; // No controllers directory, cache is valid
     }
@@ -183,6 +188,13 @@ class ControllerResolver extends Singleton {
   }
 
   /**
+   * The folder Fern scans for controllers: `App/Controllers` under the root of the theme.
+   */
+  public static function controllersDir(): string {
+    return Fern::getRoot() . '/App/Controllers';
+  }
+
+  /**
    * Framework files whose change invalidates the routes cache in development.
    *
    * @return array<int, string>
@@ -197,9 +209,10 @@ class ControllerResolver extends Singleton {
   private function scanAndCacheControllers(): void {
     self::$controllerRegistry = [];
     $this->dependencies = [];
+    $this->diagnostics = [];
 
     // Scan controller files directly from filesystem
-    $controllerDir = Fern::getRoot() . '/App/Controllers';
+    $controllerDir = self::controllersDir();
     if (!is_dir($controllerDir)) {
       return; // No controllers directory
     }
@@ -216,6 +229,32 @@ class ControllerResolver extends Singleton {
         $this->dependencies[$file->getPathname()] = (int) $file->getMTime();
       } elseif ($file->getExtension() === 'php') {
         $this->processControllerFile($file->getPathname());
+      }
+    }
+
+    $this->findSharedHandles();
+
+    if (Fern::isDev()) {
+      foreach ($this->diagnostics as $diagnostic) {
+        Logger::warning($diagnostic);
+      }
+    }
+  }
+
+  /**
+   * Notes the handles that several scanned controllers of the same type declare: only one of them gets the requests.
+   */
+  private function findSharedHandles(): void {
+    $byRoute = [];
+
+    foreach (self::$controllerRegistry as $className => $info) {
+      $byRoute["{$info['type']} {$info['handle']}"][] = "{$className} ({$info['file_path']})";
+    }
+
+    foreach ($byRoute as $route => $controllers) {
+      if (count($controllers) > 1) {
+        $handle = explode(' ', $route, 2)[1];
+        $this->diagnostics[] = 'Controllers ' . implode(' and ', $controllers) . " declare the same handle `{$handle}`: Fern routes it to one of them only. Give each controller its own handle.";
       }
     }
   }
@@ -253,7 +292,24 @@ class ControllerResolver extends Singleton {
     // Process the class if it exists
     if (class_exists($className)) {
       $this->processClassWithActions($className);
+    } elseif (!trait_exists($className, false) && !interface_exists($className, false)) {
+      $declared = $this->classesDeclaredIn($filePath);
+      $this->diagnostics[] = "{$filePath} declares " . ($declared === [] ? 'no class' : implode(', ', $declared)) . ", not {$className}: Fern looks for the class named after its file and skips this file. Rename the class or the file.";
     }
+  }
+
+  /**
+   * The classes a file declares, to name them when none is named after the file.
+   *
+   * @return array<int, string>
+   */
+  private function classesDeclaredIn(string $filePath): array {
+    $path = (string) realpath($filePath);
+
+    return array_values(array_filter(
+      get_declared_classes(),
+      static fn (string $className): bool => (new ReflectionClass($className))->getFileName() === $path,
+    ));
   }
 
   /**
@@ -261,7 +317,7 @@ class ControllerResolver extends Singleton {
    */
   private function extractClassNameFromFile(string $filePath): string {
     // Convert file path to namespace
-    $relativePath = str_replace(Fern::getRoot() . '/App/Controllers/', '', $filePath);
+    $relativePath = str_replace(self::controllersDir() . '/', '', $filePath);
     $relativePath = str_replace('.php', '', $relativePath);
 
     // Handle subdirectories (e.g., MyAccount/DashboardController.php)
@@ -287,6 +343,13 @@ class ControllerResolver extends Singleton {
 
     // Early return if not a Controller
     if (!$reflection->implementsInterface(Controller::class)) {
+      // A base class the controllers share is not a mistake.
+      if ($reflection->isAbstract()) {
+        return;
+      }
+
+      $this->diagnostics[] = "{$className} ({$reflection->getFileName()}) does not implement " . Controller::class . ': Fern does not route it. Implement the interface, or move the class out of ' . self::controllersDir() . '.';
+
       return;
     }
 
@@ -295,8 +358,13 @@ class ControllerResolver extends Singleton {
     $type = $this->determineControllerType($reflection);
     $handle = Types::getSafeString($reflection->getProperty('handle')->getValue());
 
-    // Extract all public actions (methods without "_" prefix)
+    // Extract the actions: public methods marked #[Action]
     $actions = $this->extractControllerActions($reflection);
+
+    if (Fern::isDev()) {
+      AttributesManager::assertActionAttributes($reflection, $actions);
+      AttributesManager::assertActionMarks($reflection);
+    }
 
     // Get file information
     $fileName = $reflection->getFileName();
@@ -320,7 +388,8 @@ class ControllerResolver extends Singleton {
   }
 
   /**
-   * Extract all public action methods from controller
+   * The actions of a controller: its public, non-static methods marked #[Action], its own and those of its parents
+   * and traits. Attributes are not inherited: a method that overrides an action carries #[Action] again.
    *
    * @param ReflectionClass<object> $reflection
    *
@@ -340,12 +409,13 @@ class ControllerResolver extends Singleton {
     foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
       $methodName = $method->getName();
 
-      // Skip reserved methods, magic methods, and methods starting with "_"
+      // Skip reserved methods, magic methods, methods starting with "_", and methods without #[Action]
       if (
         in_array($methodName, $reservedMethods, true) ||
         str_starts_with($methodName, '__') ||
         str_starts_with($methodName, '_') ||
-        $method->isStatic()
+        $method->isStatic() ||
+        $method->getAttributes(Action::class) === []
       ) {
         continue;
       }
@@ -362,12 +432,7 @@ class ControllerResolver extends Singleton {
         // @codeCoverageIgnoreEnd
       }
 
-      // Include all other public methods as potential actions
-      // This includes methods from:
-      // - The controller itself
-      // - Parent classes like ViewController
-      // - Traits like WooCartActions
-      // - Any other classes in the inheritance chain
+      // The controller's own methods, and those of its parents (a base controller of the theme) and traits (like WooCartActions)
       $actions[] = $methodName;
     }
 
@@ -376,18 +441,47 @@ class ControllerResolver extends Singleton {
   }
 
   /**
-   * Generate cache file using the same pattern as Autoloader
+   * Writes the routes cache in the cache folder of Fern (or its data in the persistent cache when the folder cannot
+   * be written), and deletes the routes cache of Fern 2.
+   *
+   * @return bool Whether the routes cache file was written
    */
-  private function generateCacheFile(): void {
-    $appDir = dirname($this->cacheFilePath);
-    if (!is_dir($appDir)) {
-      wp_mkdir_p($appDir);
+  private function generateCacheFile(): bool {
+    $written = GeneratedFiles::write(GeneratedFiles::ROUTES, $this->buildCacheFileContent(), [
+      'metadata' => ['version' => Fern::getVersion(), 'dependencies' => $this->dependencies],
+      'controllers' => self::$controllerRegistry,
+    ]);
+    $legacy = Fern::getRoot() . self::LEGACY_CACHE_FILE;
+
+    if (is_file($legacy)) {
+      @unlink($legacy);
     }
 
-    $content = $this->buildCacheFileContent();
+    return $written;
+  }
 
-    Utils::writeAtomically($this->cacheFilePath, $content);
-    Autoloader::forgetCompiled($this->cacheFilePath);
+  /**
+   * Scans the controllers and writes the routes cache again, for `wp fern:cache:warm`.
+   *
+   * @return bool Whether the routes cache file was written
+   */
+  public function rebuildCache(): bool {
+    $this->scanAndCacheControllers();
+
+    return $this->generateCacheFile();
+  }
+
+  /**
+   * Scans the controllers folder again without writing the routes cache, for `wp fern:routes`: the registry then lists
+   * the controllers the code declares.
+   *
+   * @return array<int, string> The wiring mistakes found: a class that does not implement Controller, a file whose
+   *                            class is not named after it, a handle several controllers declare
+   */
+  public function diagnose(): array {
+    $this->scanAndCacheControllers();
+
+    return $this->diagnostics;
   }
 
   /**
@@ -492,40 +586,12 @@ PHP;
       return true;
     }
 
-    if (!file_exists($this->cacheFilePath) || !is_readable($this->cacheFilePath)) {
+    if (!is_readable($this->cacheFilePath)) {
       return false;
     }
 
     try {
-      $cached = include $this->cacheFilePath;
-
-      if (
-        !is_array($cached)
-        || !isset($cached['controllers'], $cached['metadata'])
-        || !is_array($cached['controllers'])
-        || !is_array($cached['metadata'])
-      ) {
-        return false;
-      }
-
-      if (($cached['metadata']['version'] ?? null) !== Fern::getVersion()) {
-        return false;
-      }
-
-      /** @var array<string, ControllerRegistryEntry> $cachedControllers */
-      $cachedControllers = $cached['controllers'];
-
-      if (!$this->cachedControllerFilesAreFresh($cachedControllers) || !$this->dependenciesAreFresh($cached['metadata']['dependencies'] ?? [])) {
-        return false;
-      }
-
-      self::$controllerRegistry = $cachedControllers;
-      self::$registryLoaded = true;
-
-      // Register controllers from cache
-      $this->registerControllersFromCache();
-
-      return true;
+      return $this->loadRegistry(include $this->cacheFilePath);
     } catch (\Throwable) {
       // Cache file corrupted, remove it safely
       if (is_writable($this->cacheFilePath)) {
@@ -536,64 +602,75 @@ PHP;
   }
 
   /**
-   * Validate cached controller paths without scanning the whole controller tree.
+   * Registers the controllers of a routes cache's data when it was generated by this version of Fern from files that
+   * have not changed since.
+   */
+  private function loadRegistry(mixed $cached): bool {
+    if (
+      !is_array($cached)
+      || !isset($cached['controllers'], $cached['metadata'])
+      || !is_array($cached['controllers'])
+      || !is_array($cached['metadata'])
+    ) {
+      return false;
+    }
+
+    if (($cached['metadata']['version'] ?? null) !== Fern::getVersion()) {
+      return false;
+    }
+
+    /** @var array<string, ControllerRegistryEntry> $cachedControllers */
+    $cachedControllers = $cached['controllers'];
+
+    if (!$this->trackedFilesAreFresh($cachedControllers, $cached['metadata']['dependencies'] ?? [])) {
+      return false;
+    }
+
+    self::$controllerRegistry = $cachedControllers;
+    self::$registryLoaded = true;
+
+    // Register controllers from cache
+    $this->registerControllersFromCache();
+
+    return true;
+  }
+
+  /**
+   * Checks every file the cache was built from still has the modification time recorded at generation: the
+   * dependencies (controllers, their parents and traits, the controller directories) and each controller file.
+   * Each file is checked once, with one stat.
    *
    * @param array<string, array<string, mixed>> $controllers
    */
-  private function cachedControllerFilesAreFresh(array $controllers): bool {
+  private function trackedFilesAreFresh(array $controllers, mixed $dependencies): bool {
+    if (!is_array($dependencies)) {
+      return false;
+    }
+
     foreach ($controllers as $className => $info) {
       if (!isset($info['file_mtime'])) {
         return false;
       }
 
-      $path = $this->resolveCachedControllerPath($className, $info);
-      $mtime = file_exists($path) ? filemtime($path) : false;
-
-      if ($mtime === false || $mtime !== Types::getSafeInt($info['file_mtime'])) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  /**
-   * Checks the files and directories recorded at generation still have their recorded mtime.
-   */
-  private function dependenciesAreFresh(mixed $dependencies): bool {
-    if (!is_array($dependencies)) {
-      return false;
+      $path = isset($info['file_path']) ? Types::getSafeString($info['file_path']) : '';
+      $dependencies += [$path !== '' ? $path : $this->controllerPathForClass($className) => $info['file_mtime']];
     }
 
     foreach ($dependencies as $path => $mtime) {
-      $path = (string) $path;
-
-      if (!file_exists($path) || filemtime($path) !== $mtime) {
+      // A missing file fails the stat: the cache is stale.
+      if (@filemtime((string) $path) !== $mtime) {
         return false;
       }
     }
 
     return true;
-  }
-
-  /**
-   * @param array<string, mixed> $info
-   */
-  private function resolveCachedControllerPath(string $className, array $info): string {
-    $path = isset($info['file_path']) ? Types::getSafeString($info['file_path']) : '';
-
-    if ($path !== '' && file_exists($path)) {
-      return $path;
-    }
-
-    return $this->controllerPathForClass($className);
   }
 
   private function controllerPathForClass(string $className): string {
     $relative = str_replace('App\\Controllers\\', '', $className);
     $relative = str_replace('\\', '/', $relative);
 
-    return Fern::getRoot() . '/App/Controllers/' . $relative . '.php';
+    return self::controllersDir() . '/' . $relative . '.php';
   }
 
   /**
@@ -625,21 +702,16 @@ PHP;
   }
 
   /**
-   * Boots the ControllerResolver (optimized for production)
+   * Boots the ControllerResolver. It is built, and reads the routes cache, on first use only: by the router when
+   * WordPress renders a page or runs an action, on `admin_menu` for an admin page. A REST, AJAX or cron request
+   * never builds it.
    */
   public static function boot(): void {
-    $instance = self::getInstance();
+    self::$booted = true;
 
-    // In production, controllers are already cached - skip expensive scanning
-    // In development, only scan if registry is empty or incomplete
-    if (Fern::isDev() && (self::$controllerRegistry === [] || !self::$registryLoaded)) {
-      $declaredClasses = get_declared_classes();
-      foreach ($declaredClasses as $className) {
-        $instance->processClass($className);
-      }
-    }
-
-    Events::on('admin_menu', [$instance, 'registerAdminMenus'], 10, 0);
+    Events::on('admin_menu', static function (): void {
+      self::getInstance()->registerAdminMenus();
+    }, 10, 0);
   }
 
   /**
@@ -834,7 +906,7 @@ PHP;
     $default = $this->controllers[self::TYPE_DEFAULT];
 
     if ($default === null) {
-      throw new ControllerRegistration('No default controller registered. Please register a default controller in  /App/Controller with handle set to `_default`.');
+      throw new ControllerRegistration('No default controller registered: add a controller with the `_default` handle in ' . self::controllersDir() . '.');
     }
 
     // Optimize controller loading: only check class existence in development

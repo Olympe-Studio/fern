@@ -12,7 +12,9 @@ use Fern\Core\Services\Controller\ControllerResolver;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Router\Router;
-use Tests\Fixtures\FakeRequest;
+use Fern\Core\Testing\FernTest;
+use Fern\Core\Testing\TestRequest;
+use Tests\Fixtures\FakeWpCacheStorage;
 
 if (!defined('ABSPATH')) {
   define('ABSPATH', '/tmp/fern-test-abspath/');
@@ -23,7 +25,7 @@ if (!defined('ABSPATH')) {
  * Every predicate the Router consults is overridable per test, with neutral
  * defaults (plain GET page request, no stop conditions, not a 404).
  */
-final class RouterFakeRequest extends FakeRequest {
+final class RouterFakeRequest extends TestRequest {
   /** @var array<string, mixed> */
   public array $opts;
 
@@ -34,6 +36,7 @@ final class RouterFakeRequest extends FakeRequest {
     $this->opts = array_merge([
       'method' => 'GET',
       'action' => false,
+      'admin' => false,
       'rest' => false,
       'ajax' => false,
       'cron' => false,
@@ -82,6 +85,10 @@ final class RouterFakeRequest extends FakeRequest {
 
   public function isAction(): bool {
     return (bool) $this->opts['action'];
+  }
+
+  public function isAdmin(): bool {
+    return (bool) $this->opts['admin'];
   }
 
   public function isREST(): bool {
@@ -171,10 +178,6 @@ final class RouterFakeRequest extends FakeRequest {
   public function getUrlParam(string $key): mixed {
     return $this->opts['urlParams'][$key] ?? null;
   }
-
-  public function getAction(): Action {
-    return Action::getCurrent();
-  }
 }
 
 /**
@@ -184,7 +187,8 @@ final class RouterFakeRequest extends FakeRequest {
 function makeRouterRoot(): string {
   $root = sys_get_temp_dir() . '/fern-router-' . uniqid('', true);
   mkdir($root . '/App/Controllers', 0777, true);
-  Config::getInstance()->setConfig(['root' => $root]);
+  mkdir($root . '/cache');
+  Config::getInstance()->setConfig(['root' => $root, 'core' => ['cache_dir' => $root . '/cache']]);
 
   return $root;
 }
@@ -214,7 +218,7 @@ function removeRouterRoot(string $root): void {
  * Writes a controller PHP file under App/Controllers and returns its class name.
  * The handle() method returns a hijacked Reply so send() is a no-op.
  *
- * @param array<int, string> $methods Extra public action methods to declare.
+ * @param array<int, string> $methods Extra public action methods to declare, marked #[Action].
  */
 function writeRouterController(
   string $root,
@@ -225,7 +229,7 @@ function writeRouterController(
 ): string {
   $methodSource = '';
   foreach ($methods as $method) {
-    $methodSource .= "  public function {$method}(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
+    $methodSource .= "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function {$method}(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
   }
 
   $source = <<<PHP
@@ -252,17 +256,6 @@ PHP;
   file_put_contents($path, $source);
 
   return 'App\\Controllers\\' . $className;
-}
-
-/**
- * Injects the given request double as the current Request singleton.
- */
-function bindRouterRequest(RouterFakeRequest $request): void {
-  $property = new ReflectionProperty(Singleton::class, '_instances');
-  $instances = $property->getValue();
-  $instances = is_array($instances) ? $instances : [];
-  $instances[Request::class] = $request;
-  $property->setValue(null, $instances);
 }
 
 /**
@@ -342,17 +335,15 @@ function makeStubResolver(): RouterStubResolver {
 }
 
 /**
- * Sets the current Action singleton. A null name leaves the action a "bad
+ * Names the action of the request. A null name leaves the action a "bad
  * request"; any other value (including '') is applied via setName().
  */
 function setRouterAction(RouterFakeRequest $request, ?string $name): Action {
-  $action = new Action($request);
+  $action = $request->getAction();
 
   if ($name !== null) {
     $action->setName($name);
   }
-
-  (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
 
   return $action;
 }
@@ -406,12 +397,14 @@ afterEach(function (): void {
 beforeEach(function (): void {
   Functions\when('wp_mkdir_p')->justReturn(true);
   Functions\when('get_option')->justReturn('UTF-8');
+  // In production, a missing routes cache file makes the resolver look for its data in the persistent cache.
+  FakeWpCacheStorage::install(false);
 });
 
 describe('boot', function (): void {
-  it('boots the resolver and hooks template_include and admin_menu only', function (): void {
+  it('hooks template_include and admin_menu only', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest());
+    FernTest::setCurrentRequest(new RouterFakeRequest());
 
     $filters = [];
     $actions = [];
@@ -432,9 +425,28 @@ describe('boot', function (): void {
       ->and($filters)->not->toContain('admin_init');
   });
 
+  it('reads no routes cache at boot, so a REST, AJAX or cron request never does', function (array $request): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'BootCost' . substr(md5(uniqid('', true)), 0, 8), 'boot-cost');
+    ControllerResolver::getInstance();
+    $this->flushSingletons();
+    Config::getInstance()->setConfig(['root' => $this->routerRoot, 'core' => ['cache_dir' => $this->routerRoot . '/cache']]);
+    FernTest::setCurrentRequest(new RouterFakeRequest($request));
+    Functions\when('add_filter')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
+
+    $accesses = \Tests\Fixtures\CountingFileWrapper::count(fn () => Router::boot());
+
+    expect(array_filter(array_keys($accesses), fn (string $path): bool => str_starts_with($path, $this->routerRoot)))->toBe([]);
+  })->with([
+    'REST' => [['rest' => true]],
+    'AJAX' => [['ajax' => true]],
+    'cron' => [['cron' => true]],
+  ]);
+
   it('registers the admin_init hook when the request is an action', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['action' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['action' => true]));
 
     $filters = [];
     Functions\when('add_filter')->alias(function (string $hook, $cb, int $priority = 10) use (&$filters): bool {
@@ -451,10 +463,414 @@ describe('boot', function (): void {
   });
 });
 
+/**
+ * A main or secondary WP_Query double whose set() writes query_vars, as WordPress does.
+ */
+final class RouterFakeQuery extends WP_Query {
+  public function __construct(private bool $main) {
+    parent::__construct([]);
+  }
+
+  public function is_main_query(): bool {
+    return $this->main;
+  }
+
+  public function set(string $key, mixed $value): void {
+    $this->query_vars[$key] = $value;
+  }
+}
+
+/**
+ * Boots the Router for the given request and returns the callbacks it hooked, by hook name.
+ *
+ * @return array<string, callable>
+ */
+function bootRouterHooks(RouterFakeRequest $request): array {
+  FernTest::setCurrentRequest($request);
+  $hooks = [];
+  $capture = function (string $hook, callable $callback) use (&$hooks): bool {
+    $hooks[$hook] = $callback;
+
+    return true;
+  };
+  Functions\when('add_filter')->alias($capture);
+  Functions\when('add_action')->alias($capture);
+
+  Router::boot();
+
+  return $hooks;
+}
+
+describe('main query of an action', function (): void {
+  it('skips the row count and the meta and term priming of the main query', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['action' => true, 'method' => 'POST']));
+    $query = new RouterFakeQuery(true);
+
+    $hooks['pre_get_posts']($query);
+
+    expect($query->query_vars)->toBe([
+      'no_found_rows' => true,
+      'update_post_meta_cache' => false,
+      'update_post_term_cache' => false,
+    ]);
+  });
+
+  it('leaves the secondary queries of an action whole', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['action' => true, 'method' => 'POST']));
+    $query = new RouterFakeQuery(false);
+
+    $hooks['pre_get_posts']($query);
+
+    expect($query->query_vars)->toBe([]);
+  });
+
+  it('keeps the main query whole when fern:core:action:light_main_query returns false', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['action' => true, 'method' => 'POST']));
+    $query = new RouterFakeQuery(true);
+    Filters\expectApplied('fern:core:action:light_main_query')->once()->with(true, $query)->andReturn(false);
+
+    $hooks['pre_get_posts']($query);
+
+    expect($query->query_vars)->toBe([]);
+  });
+
+  it('leaves the main query of a page whole, even a GET that carries the action header', function (array $opts): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest($opts));
+
+    expect($hooks)->not->toHaveKey('pre_get_posts');
+  })->with([
+    'GET page' => [[]],
+    'POST form' => [['method' => 'POST']],
+    'GET with X-Fern-Action' => [['action' => true]],
+  ]);
+});
+
+/**
+ * A query that runs the posts_pre_query filter as WP_Query::get_posts() does: WordPress sends the SQL of the query
+ * only when the filter returns null. Counts the SQL queries it sends.
+ */
+final class RouterFakePostsQuery extends WP_Query {
+  public int $sqlQueries = 0;
+
+  public bool $is_404 = false;
+
+  public bool $is_feed;
+
+  public function __construct(private bool $main = true, bool $feed = false) {
+    parent::__construct([]);
+    $this->is_feed = $feed;
+  }
+
+  public function is_main_query(): bool {
+    return $this->main;
+  }
+
+  public function set(string $key, mixed $value): void {
+    $this->query_vars[$key] = $value;
+  }
+
+  /**
+   * As WordPress does, a 404 keeps the feed flag.
+   */
+  public function set_404(): void {
+    $this->is_404 = true;
+  }
+
+  /**
+   * @param callable $prePosts The posts_pre_query filter
+   *
+   * @return array<int, mixed>
+   */
+  public function fetchPosts(callable $prePosts): array {
+    $posts = $prePosts(null, $this);
+
+    if ($posts === null) {
+      $this->sqlQueries++;
+
+      return [];
+    }
+
+    return is_array($posts) ? $posts : [];
+  }
+}
+
+/**
+ * Boots the Router for a page request with this `core.routes` config, and returns what the Logger wrote meanwhile.
+ *
+ * @param array<string, mixed> $routes
+ */
+function bootRouterWithRoutes(array $routes, bool $dev): string {
+  $root = test()->routerRoot = makeRouterRoot();
+  Config::getInstance()->setConfig(['root' => $root, 'core' => ['routes' => $routes, 'cache_dir' => $root . '/cache']]);
+  Functions\when('current_time')->justReturn('2026-12-21 10:00:00');
+  $log = \Fern\Core\Logger\Logger::getLogFilePath();
+  $before = is_file($log) ? (int) filesize($log) : 0;
+  clearstatcache();
+  (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, $dev);
+
+  try {
+    bootRouterHooks(new RouterFakeRequest());
+  } finally {
+    (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, null);
+  }
+
+  clearstatcache();
+
+  return is_file($log) ? (string) file_get_contents($log, offset: $before) : '';
+}
+
+describe('routes turned off', function (): void {
+  beforeEach(function (): void {
+    $GLOBALS['wp'] = new WP();
+  });
+
+  afterEach(function (): void {
+    unset($GLOBALS['wp']);
+  });
+
+  it('answers a search with a 404 without querying its posts, as search is off by default', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery();
+
+    $posts = $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($posts)->toBe([])
+      ->and($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue()
+      ->and($GLOBALS['wp']->query_vars)->toBe(['error' => '404']);
+  });
+
+  it('answers a search with a 404 without querying its posts when a GET carries the action header', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true, 'action' => true, 'method' => 'GET']));
+    $query = new RouterFakePostsQuery();
+
+    $posts = $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($posts)->toBe([])
+      ->and($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue();
+  });
+
+  it('queries the posts of a search that core.routes.enable lists, and leaves it a search', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['enable' => ['search']], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery();
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(1)
+      ->and($query->is_404)->toBeFalse()
+      ->and($query->query_vars)->toBe([])
+      ->and($GLOBALS['wp']->query_vars)->toBe([]);
+  });
+
+  it('no longer reads core.routes.disable: a search it turned on answers 404 without querying its posts', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['disable' => ['search' => false]], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery();
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue();
+  });
+
+  it('warns in development that core.routes.disable is no longer read, with the core.routes.enable that replaces it', function (): void {
+    $logged = bootRouterWithRoutes(['disable' => [
+      'author_archive' => true,
+      'tag_archive' => true,
+      'category_archive' => false,
+      'date_archive' => true,
+      'feed' => false,
+      'search' => true,
+    ]], dev: true);
+
+    expect($logged)->toContain('WARNING')
+      ->toContain('`core.routes.disable` is no longer read')
+      ->toContain("'routes' => ['enable' => ['category_archive', 'feed']]");
+  });
+
+  it('says in development to remove a core.routes.disable that turns nothing on', function (): void {
+    $logged = bootRouterWithRoutes(['disable' => ['author_archive' => true], 'enable' => []], dev: true);
+
+    expect($logged)->toContain("'routes' => ['enable' => []]");
+  });
+
+  it('does not warn in production about core.routes.disable', function (): void {
+    expect(bootRouterWithRoutes(['disable' => ['feed' => false]], dev: false))->toBe('');
+  });
+
+  it('warns in development about a type core.routes.enable lists that is not a route', function (): void {
+    $logged = bootRouterWithRoutes(['enable' => ['feed', 'categories', true]], dev: true);
+
+    expect($logged)->toContain('`core.routes.enable` turns nothing on for `categories`, `true`')
+      ->toContain('search, author_archive, tag_archive, category_archive, date_archive, feed')
+      ->not->toContain('`feed`');
+  });
+
+  it('warns about no route config that Fern reads', function (): void {
+    expect(bootRouterWithRoutes(['enable' => ['search', 'feed']], dev: true))->toBe('');
+  });
+
+  it('answers each archive turned off by default with a 404, without querying its posts', function (string $type): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest([$type => true]));
+    $query = new RouterFakePostsQuery();
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(0)
+      ->and($query->is_404)->toBeTrue();
+  })->with(['author', 'tag', 'category', 'date', 'feed']);
+
+  it('answers a feed turned off with the 404 page, not with a feed', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['feed' => true]));
+    $query = new RouterFakePostsQuery(feed: true);
+    $GLOBALS['wp']->query_vars = ['feed' => 'feed'];
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->is_feed)->toBeFalse()
+      ->and($GLOBALS['wp']->query_vars)->toBe(['feed' => 'feed', 'error' => '404']);
+  });
+
+  it('serves a feed that core.routes.enable lists', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['enable' => ['feed']], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    $hooks = bootRouterHooks(new RouterFakeRequest(['feed' => true]));
+    $query = new RouterFakePostsQuery(feed: true);
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(1)
+      ->and($query->is_feed)->toBeTrue()
+      ->and($query->is_404)->toBeFalse();
+  });
+
+  it('keeps the main query of an admin list or of an action', function (array $opts): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true, ...$opts]));
+
+    expect($hooks)->not->toHaveKey('posts_pre_query');
+  })->with([
+    'admin search of the posts' => [['admin' => true]],
+    'action' => [['action' => true, 'method' => 'POST']],
+  ]);
+
+  it('prints no feed link in the head of the pages when feeds are off', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    FernTest::setCurrentRequest(new RouterFakeRequest());
+    add_action('wp_head', 'feed_links', 2);
+    add_action('wp_head', 'feed_links_extra', 3);
+    Functions\when('add_filter')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
+
+    Router::boot();
+
+    expect(has_action('wp_head', 'feed_links'))->toBeFalse()
+      ->and(has_action('wp_head', 'feed_links_extra'))->toBeFalse();
+  });
+
+  it('keeps the feed links of the head when core.routes.enable lists feed', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    Config::getInstance()->setConfig([
+      'root' => $this->routerRoot,
+      'core' => ['routes' => ['enable' => ['feed']], 'cache_dir' => $this->routerRoot . '/cache'],
+    ]);
+    FernTest::setCurrentRequest(new RouterFakeRequest());
+    add_action('wp_head', 'feed_links', 2);
+    add_action('wp_head', 'feed_links_extra', 3);
+    Functions\when('add_filter')->justReturn(true);
+    Functions\when('add_action')->justReturn(true);
+
+    Router::boot();
+
+    expect(has_action('wp_head', 'feed_links'))->toBe(2)
+      ->and(has_action('wp_head', 'feed_links_extra'))->toBe(3);
+  });
+
+  it('hands back what an earlier posts_pre_query filter returned on a route turned on, even false', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest());
+
+    expect($hooks['posts_pre_query'](false, new RouterFakePostsQuery()))->toBeFalse();
+  });
+
+  it('leaves the other queries of a search turned off alone', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    $hooks = bootRouterHooks(new RouterFakeRequest(['search' => true]));
+    $query = new RouterFakePostsQuery(main: false);
+
+    $query->fetchPosts($hooks['posts_pre_query']);
+
+    expect($query->sqlQueries)->toBe(1)
+      ->and($query->is_404)->toBeFalse();
+  });
+});
+
+describe('context of an action', function (): void {
+  it('does not build the context for an action that renders no view', function (): void {
+    $this->routerRoot = makeRouterRoot();
+    writeRouterController($this->routerRoot, 'ContextlessView', 'gizmo', extra: <<<'PHP'
+  public static bool $ran = false;
+
+  #[\Fern\Core\Services\Actions\Attributes\Action]
+  public function doThing(Request $request): Reply {
+    self::$ran = true;
+
+    return (new Reply(200, 'ok'))->hijack();
+  }
+PHP);
+    writeRouterController($this->routerRoot, 'ContextlessDefault', '_default');
+    Functions\when('get_queried_object')->justReturn(new stdClass());
+
+    $request = new RouterFakeRequest(['action' => true, 'method' => 'POST', 'postType' => 'gizmo']);
+    $request->opts['body'] = ['action' => 'doThing'];
+    FernTest::setCurrentRequest($request);
+    setRouterAction($request, 'doThing');
+
+    $templateInclude = null;
+    Functions\when('add_filter')->alias(function (string $hook, callable $callback) use (&$templateInclude): bool {
+      if ($hook === 'template_include') {
+        $templateInclude = $callback;
+      }
+
+      return true;
+    });
+    Functions\when('add_action')->justReturn(true);
+    Filters\expectApplied('fern:core:action:can_run')->andReturn(true);
+    Filters\expectApplied('fern:core:ctx')->never();
+
+    Router::boot();
+
+    expect($templateInclude)->toBeCallable()
+      ->and($templateInclude('index.php'))->toBe('index.php')
+      ->and(App\Controllers\ContextlessView::$ran)->toBeTrue();
+  });
+});
+
 describe('passed and didPass', function (): void {
   it('defaults didPass to false on a fresh Router', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest());
+    FernTest::setCurrentRequest(new RouterFakeRequest());
 
     expect(makeRouter()->didPass)->toBeFalse()
       ->and(Router::passed())->toBeFalse();
@@ -462,7 +878,7 @@ describe('passed and didPass', function (): void {
 
   it('flips passed() to true when shouldStop short-circuits resolve', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['rest' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['rest' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -475,7 +891,7 @@ describe('passed and didPass', function (): void {
 describe('shouldStop branches', function (): void {
   it('stops on a REST request and passes back to WordPress', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['rest' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['rest' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -485,7 +901,7 @@ describe('shouldStop branches', function (): void {
 
   it('stops on an AJAX request that is not an action', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['ajax' => true, 'action' => false]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['ajax' => true, 'action' => false]));
 
     $router = makeRouter();
     $router->resolve();
@@ -507,11 +923,9 @@ describe('shouldStop branches', function (): void {
       'postType' => 'widget',
       'body' => ['action' => 'ajaxThing'],
     ]);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('ajaxThing');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'ajaxThing');
 
     Filters\expectApplied('fern:core:action:can_run')->andReturn(true);
 
@@ -526,7 +940,7 @@ describe('shouldStop branches', function (): void {
 
   it('stops on a CRON request', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['cron' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['cron' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -536,7 +950,7 @@ describe('shouldStop branches', function (): void {
 
   it('stops on a CLI request', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['cli' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['cli' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -546,7 +960,7 @@ describe('shouldStop branches', function (): void {
 
   it('stops on an XML-RPC request', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['xmlrpc' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['xmlrpc' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -556,7 +970,7 @@ describe('shouldStop branches', function (): void {
 
   it('stops on an autosave request', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['autosave' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['autosave' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -566,7 +980,7 @@ describe('shouldStop branches', function (): void {
 
   it('stops on a sitemap request', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['sitemap' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['sitemap' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -577,7 +991,7 @@ describe('shouldStop branches', function (): void {
   it('stops when there is no queried object and it is neither an action nor a 404', function (): void {
     $this->routerRoot = makeRouterRoot();
     Functions\when('get_queried_object')->justReturn(null);
-    bindRouterRequest(new RouterFakeRequest(['action' => false, 'is404' => false]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['action' => false, 'is404' => false]));
 
     $router = makeRouter();
     $router->resolve();
@@ -592,7 +1006,7 @@ describe('should404 branches', function (): void {
     writeRouterController($this->routerRoot, 'DateArchiveNotFound', '_404');
 
     Functions\when('get_queried_object')->justReturn(null);
-    bindRouterRequest(new RouterFakeRequest(['date' => true, 'archive' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['date' => true, 'archive' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -605,7 +1019,7 @@ describe('should404 branches', function (): void {
     $notFound = writeRouterController($this->routerRoot, 'NotFoundView', '_404');
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest(['is404' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['is404' => true]));
 
     $router = makeRouter();
     $router->resolve();
@@ -618,7 +1032,7 @@ describe('should404 branches', function (): void {
     writeRouterController($this->routerRoot, 'AttachNotFound', '_404');
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest(['attachment' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['attachment' => true]));
 
     $router = makeRouter();
 
@@ -630,7 +1044,7 @@ describe('should404 branches', function (): void {
     writeRouterController($this->routerRoot, 'AuthorNotFound', '_404');
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest(['author' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['author' => true]));
 
     $router = makeRouter();
     $router->handle404();
@@ -638,18 +1052,18 @@ describe('should404 branches', function (): void {
     expect(true)->toBeTrue();
   });
 
-  it('does not 404 on a tag archive when tag_archive is disabled in config', function (): void {
+  it('does not 404 on a tag archive that core.routes.enable lists', function (): void {
     $root = makeRouterRoot();
     Config::getInstance()->setConfig([
       'root' => $root,
-      'core' => ['routes' => ['disable' => ['tag_archive' => false]]],
+      'core' => ['routes' => ['enable' => ['tag_archive']], 'cache_dir' => $root . '/cache'],
     ]);
     $this->routerRoot = $root;
     writeRouterController($root, 'TagView', 'page');
     writeRouterController($root, 'TagDefault', '_default');
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'tag' => true,
       'archive' => false,
       'postType' => 'page',
@@ -657,11 +1071,23 @@ describe('should404 branches', function (): void {
 
     $router = makeRouter();
 
-    expect($router->getConfig())->toBe(['disable' => ['tag_archive' => false]]);
+    expect($router->getConfig())->toBe(['enable' => ['tag_archive']]);
 
     expect(fn (): mixed => $router->resolve())
       ->toThrow(RouterException::class, 'Controller handle method must return a Reply object');
   });
+
+  it('answers 404 to a route turned off when a GET carries the action header, as actions are POST', function (array $flags): void {
+    $this->routerRoot = makeRouterRoot();
+    FernTest::setCurrentRequest(new RouterFakeRequest([...$flags, 'action' => true, 'method' => 'GET']));
+
+    $should404 = (new ReflectionMethod(Router::class, 'should404'))->invoke(makeRouter());
+
+    expect($should404)->toBeTrue();
+  })->with([
+    'search' => [['search' => true]],
+    'feed' => [['feed' => true]],
+  ]);
 
   it('does not 404 for an action request even with 404 flags set', function (): void {
     $this->routerRoot = makeRouterRoot();
@@ -677,11 +1103,9 @@ describe('should404 branches', function (): void {
       'postType' => 'doodad',
       'body' => ['action' => 'stillRuns'],
     ]);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('stillRuns');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'stillRuns');
 
     Filters\expectApplied('fern:core:action:can_run')->andReturn(true);
 
@@ -697,7 +1121,7 @@ describe('handle404', function (): void {
   it('lets WordPress answer the 404 when no 404 controller is registered', function (): void {
     $this->routerRoot = makeRouterRoot();
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest());
+    FernTest::setCurrentRequest(new RouterFakeRequest());
 
     $router = makeRouter();
 
@@ -709,7 +1133,7 @@ describe('handle404', function (): void {
     $notFound = writeRouterController($this->routerRoot, 'Real404View', '_404');
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest());
+    FernTest::setCurrentRequest(new RouterFakeRequest());
 
     $router = makeRouter();
 
@@ -724,7 +1148,7 @@ describe('handleGetRequest', function (): void {
     writeRouterController($this->routerRoot, 'PostRenderPage', '_default');
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest(['method' => 'POST', 'postType' => 'page']));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['method' => 'POST', 'postType' => 'page']));
 
     $router = makeRouter();
 
@@ -740,7 +1164,7 @@ describe('handleGetRequest', function (): void {
     $post = new stdClass();
     Functions\when('get_queried_object')->justReturn($post);
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => 42,
       'postType' => 'product',
     ]));
@@ -759,7 +1183,7 @@ describe('handleGetRequest', function (): void {
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'page',
     ]));
@@ -780,7 +1204,7 @@ describe('resolveController', function (): void {
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => 99,
       'postType' => 'product',
     ]));
@@ -797,7 +1221,7 @@ describe('resolveController', function (): void {
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'cachedtype',
     ]));
@@ -815,7 +1239,7 @@ describe('resolveController', function (): void {
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'kit',
     ]));
@@ -831,7 +1255,7 @@ describe('resolveController', function (): void {
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'ghost',
     ]));
@@ -848,7 +1272,7 @@ describe('resolveController', function (): void {
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'term' => true,
       'taxonomy' => 'product_cat',
@@ -867,7 +1291,7 @@ describe('resolveController', function (): void {
 
     Functions\when('get_queried_object')->justReturn((object) ['term_id' => 12, 'taxonomy' => 'genre']);
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => 12,
       'term' => true,
       'taxonomy' => 'genre',
@@ -885,7 +1309,7 @@ describe('resolveController', function (): void {
     Functions\when('get_queried_object')->justReturn(new stdClass());
     Filters\expectApplied('fern:core:router:resolve_id')->andReturn(-5);
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => 7,
       'postType' => 'product',
     ]));
@@ -904,7 +1328,7 @@ describe('resolveController', function (): void {
     Functions\when('get_queried_object')->justReturn(new stdClass());
     Filters\expectApplied('fern:core:router:resolve_id')->andReturn(null);
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => 7,
       'term' => true,
       'taxonomy' => 'brand',
@@ -926,7 +1350,7 @@ describe('archive resolution', function (): void {
     Functions\when('is_home')->justReturn(false);
     Functions\when('get_option')->justReturn(0);
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'book',
       'archive' => true,
@@ -946,7 +1370,7 @@ describe('archive resolution', function (): void {
     Functions\when('is_home')->justReturn(true);
     Functions\when('get_option')->justReturn(77);
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'post',
       'archive' => true,
@@ -972,11 +1396,9 @@ describe('handleActionRequest', function (): void {
       'postType' => 'gizmo',
     ]);
     $request->opts['body'] = ['action' => 'doThing'];
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('doThing');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'doThing');
 
     Filters\expectApplied('fern:core:action:can_run')->andReturn(true);
 
@@ -999,10 +1421,9 @@ describe('handleActionRequest', function (): void {
       'method' => 'POST',
       'postType' => 'page',
     ]);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, null);
 
     expect($action->isBadRequest())->toBeTrue();
   });
@@ -1010,7 +1431,7 @@ describe('handleActionRequest', function (): void {
   it('marks reserved and underscore-prefixed names as reserved/magic methods', function (): void {
     $this->routerRoot = makeRouterRoot();
     writeRouterController($this->routerRoot, 'ReservedView', 'page');
-    bindRouterRequest(new RouterFakeRequest());
+    FernTest::setCurrentRequest(new RouterFakeRequest());
 
     $router = makeRouter();
 
@@ -1027,7 +1448,7 @@ describe('handleActionRequest', function (): void {
 describe('resolveAdminActions', function (): void {
   it('returns early when shouldStop is true', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['rest' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['rest' => true]));
 
     $router = makeRouter();
 
@@ -1036,7 +1457,7 @@ describe('resolveAdminActions', function (): void {
 
   it('resolves the admin controller from the page url param and dispatches the action', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
     $class = writeRouterController($this->routerRoot, 'SettingsAdmin', 'fern-settings', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1047,11 +1468,9 @@ describe('resolveAdminActions', function (): void {
       'urlParams' => ['page' => 'fern-settings'],
     ]);
     $request->opts['body'] = ['action' => 'adminAction'];
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('adminAction');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'adminAction');
 
     Filters\expectApplied('fern:core:action:can_run')->andReturn(true);
     Functions\when('is_user_logged_in')->justReturn(true);
@@ -1066,7 +1485,7 @@ describe('resolveAdminActions', function (): void {
 
   it('infers the admin controller from the action name when no page param is present', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  public function ajaxOnlyAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function ajaxOnlyAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { return (new Reply(200, 'ok'))->hijack(); }\n";
     $class = writeRouterController($this->routerRoot, 'HeadlessAdmin', 'headless-admin', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1076,11 +1495,9 @@ describe('resolveAdminActions', function (): void {
       'method' => 'POST',
     ]);
     $request->opts['body'] = ['action' => 'ajaxOnlyAction'];
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('ajaxOnlyAction');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'ajaxOnlyAction');
 
     $router = makeRouter();
 
@@ -1098,11 +1515,9 @@ describe('resolveAdminActions', function (): void {
       'method' => 'POST',
     ]);
     $request->opts['body'] = ['action' => 'orphanAction'];
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('orphanAction');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'orphanAction');
 
     $router = makeRouter();
 
@@ -1121,22 +1536,20 @@ describe('resolveAdminActions', function (): void {
       'method' => 'POST',
     ]);
     $request->opts['body'] = ['action' => 'orphanAction'];
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('orphanAction');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'orphanAction');
 
     $capture = haltReplySend();
     $router = makeRouter();
 
     expect(fn (): mixed => $router->resolveAdminActions())->toThrow(RouterHaltSend::class)
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(404);
   });
 
   it('answers 404 to an anonymous admin action without resolving or running it', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function adminAction(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     writeRouterController($this->routerRoot, 'AnonAdmin', 'fern-anon', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1148,22 +1561,20 @@ describe('resolveAdminActions', function (): void {
       'urlParams' => ['page' => 'fern-anon'],
     ]);
     $request->opts['body'] = ['action' => 'adminAction'];
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('adminAction');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'adminAction');
 
     $capture = haltReplySend();
     $router = makeRouter();
 
     expect(fn (): mixed => $router->resolveAdminActions())->toThrow(RouterHaltSend::class)
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(404);
   });
 
   it('answers 404 to an admin action when the user lacks the capability of the admin page', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M', 'capability' => 'manage_options']; }\n  public function purgeEverything(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  use \\Fern\\Core\\Services\\Controller\\AdminController;\n  public function configure(): array { return ['page_title' => 'P', 'menu_title' => 'M', 'capability' => 'manage_options']; }\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function purgeEverything(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     writeRouterController($this->routerRoot, 'CapabilityAdmin', 'fern-capability', [], $extra);
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
@@ -1175,7 +1586,7 @@ describe('resolveAdminActions', function (): void {
       'method' => 'POST',
       'urlParams' => ['page' => 'fern-capability'],
     ]);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'purgeEverything');
 
     guardUuidLeak();
@@ -1183,7 +1594,7 @@ describe('resolveAdminActions', function (): void {
     $router = makeRouter();
 
     expect(fn (): mixed => $router->resolveAdminActions())->toThrow(RouterHaltSend::class)
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(404);
   });
 
   it('logs a missing action in dev mode and still resolves a null admin controller', function (): void {
@@ -1197,11 +1608,9 @@ describe('resolveAdminActions', function (): void {
       'method' => 'POST',
     ]);
     $request->opts['body'] = ['action' => 'devMissingAction'];
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
 
-    $action = new Action($request);
-    $action->setName('devMissingAction');
-    (new ReflectionProperty(Action::class, 'current'))->setValue(null, $action);
+    $action = setRouterAction($request, 'devMissingAction');
 
     $devProp = new ReflectionProperty(Fern::class, 'isDev');
     $devProp->setValue(null, true);
@@ -1222,7 +1631,7 @@ describe('boot closures', function (): void {
     // rest => true makes resolve()/resolveAdminActions() short-circuit via
     // shouldStop() (no controllers, no exiting Reply::send()); action => true
     // makes boot() register the admin_init hook.
-    bindRouterRequest(new RouterFakeRequest(['action' => true, 'rest' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['action' => true, 'rest' => true]));
 
     $callbacks = [];
     Functions\when('add_filter')->alias(function (string $hook, $cb = null) use (&$callbacks): bool {
@@ -1247,7 +1656,7 @@ describe('boot closures', function (): void {
 describe('template_include', function (): void {
   it('hands back to WordPress the template it was given', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest(['rest' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['rest' => true]));
 
     $callbacks = [];
     Functions\when('add_filter')->alias(function (string $hook, $cb = null) use (&$callbacks): bool {
@@ -1269,7 +1678,7 @@ describe('resolve pass-through', function (): void {
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'ghost',
     ]));
@@ -1289,7 +1698,7 @@ describe('resolve pass-through', function (): void {
 describe('handle404 resolver contracts', function (): void {
   it('returns and lets WordPress render the 404 when the resolver has no 404 controller', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest());
+    FernTest::setCurrentRequest(new RouterFakeRequest());
 
     $resolver = makeStubResolver();
     $resolver->notFoundController = null;
@@ -1302,7 +1711,7 @@ describe('handle404 resolver contracts', function (): void {
 
   it('throws when the 404 controller instance has no handle method', function (): void {
     $this->routerRoot = makeRouterRoot();
-    bindRouterRequest(new RouterFakeRequest());
+    FernTest::setCurrentRequest(new RouterFakeRequest());
 
     $resolver = makeStubResolver();
     $resolver->notFoundController = RouterNoHandleController::class;
@@ -1329,7 +1738,7 @@ describe('getArchivePageId WooCommerce branches', function (): void {
     Functions\when('is_checkout')->justReturn(true);
     Functions\when('is_home')->justReturn(false);
 
-    bindRouterRequest(new RouterFakeRequest([
+    FernTest::setCurrentRequest(new RouterFakeRequest([
       'currentId' => -1,
       'postType' => 'product',
       'archive' => true,
@@ -1352,7 +1761,7 @@ describe('handleAdminController inference', function (): void {
       'method' => 'POST',
       'body' => ['action' => 'adminThing'],
     ]);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'adminThing');
 
     $router = makeRouter();
@@ -1369,7 +1778,7 @@ describe('handleAdminController inference', function (): void {
       'method' => 'POST',
       'body' => ['action' => 'frontThing'],
     ]);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'frontThing');
 
     $router = makeRouter();
@@ -1384,7 +1793,7 @@ describe('handleGetRequest defensive branches', function (): void {
     writeRouterController($this->routerRoot, 'GetFallback404', '_404');
 
     Functions\when('get_queried_object')->justReturn(new stdClass());
-    bindRouterRequest(new RouterFakeRequest(['is404' => true]));
+    FernTest::setCurrentRequest(new RouterFakeRequest(['is404' => true]));
 
     $router = makeRouter();
 
@@ -1405,7 +1814,7 @@ describe('action error handling', function (): void {
     $class = writeRouterController($this->routerRoot, 'BadReqActionCtrl', 'badreq');
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, null); // null name => bad request
 
     $capture = haltReplySend();
@@ -1419,13 +1828,14 @@ describe('action error handling', function (): void {
       ->and($capture->reply->getBody())->toBe('Bad Request');
   });
 
-  it('returns a 500 (uniqid error id) when the action name is a reserved method', function (): void {
+  it('returns a 404, as to an unknown action, when the action name is a reserved method', function (string $name): void {
     $this->routerRoot = makeRouterRoot();
-    $class = writeRouterController($this->routerRoot, 'ReservedNameActionCtrl', 'reservedname');
+    $suffix = ucfirst(ltrim($name, '_'));
+    $class = writeRouterController($this->routerRoot, "ReservedName{$suffix}ActionCtrl", "reservedname-{$suffix}");
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
-    setRouterAction($request, 'handle');
+    FernTest::setCurrentRequest($request);
+    setRouterAction($request, $name);
 
     guardUuidLeak();
     $capture = haltReplySend();
@@ -1435,15 +1845,16 @@ describe('action error handling', function (): void {
     expect(fn (): mixed => invokeHandleActionRequest($router, $class))
       ->toThrow(RouterHaltSend::class);
 
-    expect($capture->reply->getBody())->toContain('Internal Server Error');
-  });
+    expect($capture->reply->getBody())->toBe('Not Found')
+      ->and($capture->reply->getStatus())->toBe(404);
+  })->with(['handle', 'init', 'configure', '_private', '__construct']);
 
   it('returns a 404 when the action is not registered on the controller', function (): void {
     $this->routerRoot = makeRouterRoot();
     $class = writeRouterController($this->routerRoot, 'UnknownActionCtrl', 'unknownaction');
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'ghostAction');
 
     guardUuidLeak();
@@ -1455,7 +1866,7 @@ describe('action error handling', function (): void {
       ->toThrow(RouterHaltSend::class);
 
     expect($capture->reply->getBody())->toBe('Not Found')
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(404);
   });
 
   it('returns a 500 when the resolved action method is static', function (): void {
@@ -1464,7 +1875,7 @@ describe('action error handling', function (): void {
     $class = writeRouterController($this->routerRoot, 'StaticActionCtrl', 'staticaction', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'staticAction');
 
     guardUuidLeak();
@@ -1490,7 +1901,7 @@ describe('action error handling', function (): void {
     $class = writeRouterController($this->routerRoot, 'CanRunActionCtrl', 'canrun', ['blockedAction']);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'blockedAction');
 
     guardUuidLeak();
@@ -1503,7 +1914,7 @@ describe('action error handling', function (): void {
       ->toThrow(RouterHaltSend::class);
 
     expect($capture->reply->getBody())->toBe('Not Found')
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(404);
   });
 
   it('returns a 404 when the action name is an empty string', function (): void {
@@ -1511,7 +1922,7 @@ describe('action error handling', function (): void {
     $class = writeRouterController($this->routerRoot, 'EmptyNameActionCtrl', 'emptyname');
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, ''); // empty (non-null) name => reaches the guard
 
     guardUuidLeak();
@@ -1523,18 +1934,19 @@ describe('action error handling', function (): void {
       ->toThrow(RouterHaltSend::class);
 
     expect($capture->reply->getBody())->toBe('Not Found')
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(404);
   });
 
   // MUST be the last createErrorId test: stubbing wp_generate_uuid4 leaks a
   // Brain Monkey function definition that would break any later createErrorId call.
-  it('returns a 500 (uuid error id) when the action name is a magic method', function (): void {
+  it('returns a 500 (uuid error id) when the action throws', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $class = writeRouterController($this->routerRoot, 'MagicNameActionCtrl', 'magicname');
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function boom(): void { throw new \\RuntimeException('boom'); }\n";
+    $class = writeRouterController($this->routerRoot, 'ThrowingActionCtrl', 'throwingaction', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
-    setRouterAction($request, '__construct');
+    FernTest::setCurrentRequest($request);
+    setRouterAction($request, 'boom');
 
     Functions\when('wp_generate_uuid4')->justReturn('abcd-uuid');
 
@@ -1554,11 +1966,11 @@ describe('action error handling', function (): void {
 describe('cached actions', function (): void {
   it('never runs a cached action whose capability check fails', function (string $attributes): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  {$attributes}\n  public function cachedSecret(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  {$attributes}\n  public function cachedSecret(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     $class = writeRouterController($this->routerRoot, 'CachedSecret' . substr(md5($attributes), 0, 8), 'cachedsecret', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'cachedSecret');
 
     Functions\when('current_user_can')->justReturn(false);
@@ -1569,7 +1981,7 @@ describe('cached actions', function (): void {
     $router = makeRouter();
 
     expect(fn (): mixed => invokeHandleActionRequest($router, $class))->toThrow(RouterHaltSend::class)
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(403);
   })->with([
     'cache declared first' => "#[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]",
     'capability declared first' => "#[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]",
@@ -1577,11 +1989,11 @@ describe('cached actions', function (): void {
 
   it('never runs a cached action that the can_run filter refuses', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedRefused(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedRefused(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
     $class = writeRouterController($this->routerRoot, 'CachedRefusedCtrl', 'cachedrefused', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'cachedRefused');
 
     guardUuidLeak();
@@ -1592,19 +2004,20 @@ describe('cached actions', function (): void {
     $router = makeRouter();
 
     expect(fn (): mixed => invokeHandleActionRequest($router, $class))->toThrow(RouterHaltSend::class)
-      ->and((new ReflectionProperty(Reply::class, 'status'))->getValue($capture->reply))->toBe(404);
+      ->and($capture->reply->getStatus())->toBe(404);
   });
 
   it('invokes a cached action with the request and the action', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedEcho(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { \$GLOBALS['fern_cached_echo'] = \$action->getName(); return (new Reply(200, 'echo'))->hijack(); }\n";
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\CacheReply(ttl: 60)]\n  public function cachedEcho(\\Fern\\Core\\Services\\HTTP\\Request \$request, \\Fern\\Core\\Services\\Actions\\Action \$action): \\Fern\\Core\\Services\\HTTP\\Reply { \$GLOBALS['fern_cached_echo'] = \$action->getName(); return (new Reply(200, 'echo'))->hijack(); }\n";
     $class = writeRouterController($this->routerRoot, 'CachedEchoCtrl', 'cachedecho', [], $extra);
 
     $request = new RouterFakeRequest(['action' => true, 'method' => 'POST']);
-    bindRouterRequest($request);
+    FernTest::setCurrentRequest($request);
     setRouterAction($request, 'cachedEcho');
 
     Functions\when('get_current_user_id')->justReturn(3);
+    FakeWpCacheStorage::install(objectCache: false);
     guardUuidLeak();
     AttributesManager::boot();
     haltReplySend();
@@ -1616,21 +2029,175 @@ describe('cached actions', function (): void {
   });
 });
 
-describe('canRunAction validation', function (): void {
-  it('returns false and swallows the exception when attribute validation fails', function (): void {
+/**
+ * Runs the action `$name` on a controller that declares `$extra`, and returns the reply the router
+ * answers (status, content type, body). `$dev` switches Fern's development mode for the call.
+ *
+ * @return array{status: int, type: string, body: mixed}
+ */
+function dispatchRefusal(object $test, string $controller, string $name, string $extra, bool $dev, array $args = []): array {
+  $test->routerRoot ??= makeRouterRoot();
+  $class = writeRouterController($test->routerRoot, $controller, strtolower($controller), [], $extra);
+
+  $request = new RouterFakeRequest(['action' => true, 'method' => 'POST', 'body' => ['action' => $name, 'args' => $args]]);
+  FernTest::setCurrentRequest($request);
+  setRouterAction($request, $name);
+  (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, $dev);
+
+  guardUuidLeak();
+  AttributesManager::boot();
+  $reply = makeRouter()->runAction($class);
+
+  return [
+    'status' => $reply?->getStatus(),
+    'type' => $reply?->getContentType(),
+    'body' => $reply?->getBody(),
+  ];
+}
+
+const REFUSAL_NONCE_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Nonce('save_settings')]\n  public function save(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+const REFUSAL_CAPABILITY_ACTION = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\Fern\\Core\\Services\\Actions\\Attributes\\RequireCapabilities(['manage_options'])]\n  public function purge(\\Fern\\Core\\Services\\HTTP\\Request \$request): \\Fern\\Core\\Services\\HTTP\\Reply { throw new \\LogicException('ran'); }\n";
+
+describe('action refusals in production', function (): void {
+  it('answers 403 Forbidden, without the reason, when the nonce is refused', function (): void {
+    Functions\when('wp_verify_nonce')->justReturn(false);
+
+    expect(dispatchRefusal($this, 'ProdNonceCtrl', 'save', REFUSAL_NONCE_ACTION, false))
+      ->toBe(['status' => 403, 'type' => 'text/plain', 'body' => 'Forbidden']);
+  });
+
+  it('answers 403 Forbidden when a capability is missing', function (): void {
+    Functions\when('current_user_can')->justReturn(false);
+
+    expect(dispatchRefusal($this, 'ProdCapabilityCtrl', 'purge', REFUSAL_CAPABILITY_ACTION, false))
+      ->toBe(['status' => 403, 'type' => 'text/plain', 'body' => 'Forbidden']);
+  });
+
+  it('answers 403 Forbidden when an attribute of the action names a class that does not exist', function (): void {
+    $extra = "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  #[\\App\\Controllers\\Nonce('save_settings')]\n  public function save(): void {}\n";
+
+    expect(dispatchRefusal($this, 'ProdUnimportedCtrl', 'save', $extra, false))
+      ->toBe(['status' => 403, 'type' => 'text/plain', 'body' => 'Forbidden']);
+  });
+
+  it('answers 404 Not Found to a public method without #[Action], as to an unknown action, without running it', function (): void {
+    $extra = "  public function helper(): void { throw new \\LogicException('ran'); }\n";
+
+    expect(dispatchRefusal($this, 'ProdUnmarkedCtrl', 'helper', $extra, false))
+      ->toBe(['status' => 404, 'type' => 'text/plain', 'body' => 'Not Found']);
+  });
+
+  it('answers 404 Not Found, without the list of actions, to an unknown action', function (): void {
+    expect(dispatchRefusal($this, 'ProdUnknownCtrl', 'ghost', REFUSAL_NONCE_ACTION, false))
+      ->toBe(['status' => 404, 'type' => 'text/plain', 'body' => 'Not Found']);
+  });
+});
+
+describe('action refusals in development', function (): void {
+  it('says the action is unknown, with the resolved controller and its actions', function (): void {
+    $reply = dispatchRefusal($this, 'DevUnknownCtrl', 'ghost', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['type'])->toBe('application/json')
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'unknown_action',
+        'action' => 'ghost',
+        'controller' => 'App\\Controllers\\DevUnknownCtrl',
+        'actions' => ['save'],
+      ]);
+  });
+
+  it('says a public method without #[Action] is not an action, and how to mark it', function (): void {
+    $extra = REFUSAL_NONCE_ACTION . "  public function helper(): void { throw new \\LogicException('ran'); }\n";
+
+    $reply = dispatchRefusal($this, 'DevUnmarkedCtrl', 'helper', $extra, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'missing_action_attribute',
+        'action' => 'helper',
+        'controller' => 'App\\Controllers\\DevUnmarkedCtrl',
+        'actions' => ['save'],
+      ])
+      ->and($reply['body']['message'])->toContain('App\\Controllers\\DevUnmarkedCtrl::helper()')
+      ->toContain('DevUnmarkedCtrl.php:')
+      ->toContain('#[Action]')
+      ->toContain('use Fern\\Core\\Services\\Actions\\Attributes\\Action;');
+  });
+
+  it('says a reserved name is not an action, without suggesting #[Action]', function (): void {
+    $reply = dispatchRefusal($this, 'DevReservedCtrl', 'handle', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'reserved_name',
+        'action' => 'handle',
+        'controller' => 'App\\Controllers\\DevReservedCtrl',
+        'actions' => ['save'],
+      ])
+      ->and($reply['body']['message'])->not->toContain('#[Action]');
+  });
+
+  it('says an action called in another case than its name is unknown, not unmarked', function (): void {
+    $reply = dispatchRefusal($this, 'DevMiscasedCallCtrl', 'SAVE', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'unknown_action',
+        'action' => 'SAVE',
+        'actions' => ['save'],
+      ]);
+  });
+
+  it('names the controller that owns an action called from another controller', function (): void {
     $this->routerRoot = makeRouterRoot();
-    $class = writeRouterController($this->routerRoot, 'ValidatingCtrl', 'validating');
+    writeRouterController($this->routerRoot, 'DevOwnerCtrl', 'devowner', ['ownedAction']);
 
-    bindRouterRequest(new RouterFakeRequest());
+    $reply = dispatchRefusal($this, 'DevElsewhereCtrl', 'ownedAction', '', true);
 
-    $router = makeRouter();
-    /** @var object $controller */
-    $controller = $class::getInstance();
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body'])->toMatchArray([
+        'code' => 'wrong_controller',
+        'controller' => 'App\\Controllers\\DevElsewhereCtrl',
+        'owner' => 'App\\Controllers\\DevOwnerCtrl',
+      ]);
+  });
 
-    $canRunAction = new ReflectionMethod(Router::class, 'canRunAction');
+  it('says the nonce is missing, which one, and where it is expected', function (): void {
+    Functions\when('wp_verify_nonce')->justReturn(false);
 
-    // A non-existent method makes AttributesManager::validateMethod() throw an
-    // AttributeValidationException, which canRunAction() must translate to false.
-    expect($canRunAction->invoke($router, 'ghostMethod', $controller))->toBeFalse();
+    $reply = dispatchRefusal($this, 'DevNonceCtrl', 'save', REFUSAL_NONCE_ACTION, true);
+
+    expect($reply['status'])->toBe(403)
+      ->and($reply['body'])->toMatchArray(['code' => 'invalid_nonce', 'controller' => 'App\\Controllers\\DevNonceCtrl', 'actions' => ['save']])
+      ->and($reply['body']['message'])->toContain("'save_settings'")->toContain('missing')->toContain('args._nonce');
+  });
+
+  it('says the nonce is invalid when one was sent', function (): void {
+    Functions\when('wp_verify_nonce')->justReturn(false);
+
+    $reply = dispatchRefusal($this, 'DevBadNonceCtrl', 'save', REFUSAL_NONCE_ACTION, true, ['_nonce' => 'stale']);
+
+    expect($reply['body']['code'])->toBe('invalid_nonce')
+      ->and($reply['body']['message'])->toContain("'save_settings'")->toContain('invalid');
+  });
+
+  it('names the missing capability', function (): void {
+    Functions\when('current_user_can')->justReturn(false);
+
+    $reply = dispatchRefusal($this, 'DevCapabilityCtrl', 'purge', REFUSAL_CAPABILITY_ACTION, true);
+
+    expect($reply['status'])->toBe(403)
+      ->and($reply['body']['code'])->toBe('missing_capability')
+      ->and($reply['body']['message'])->toContain('manage_options');
+  });
+
+  it('says the can_run filter refused the action', function (): void {
+    Filters\expectApplied('fern:core:action:can_run')->andReturn(false);
+
+    $reply = dispatchRefusal($this, 'DevFilteredCtrl', 'plain', "  #[\\Fern\\Core\\Services\\Actions\\Attributes\\Action]\n  public function plain(): void {}\n", true);
+
+    expect($reply['status'])->toBe(404)
+      ->and($reply['body']['code'])->toBe('refused_by_filter');
   });
 });

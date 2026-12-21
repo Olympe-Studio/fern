@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Fern\Core\Services\REST;
 
+use Closure;
 use Exception;
 use Fern\Core\Factory\Singleton;
+use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
@@ -57,7 +59,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission Who may call the route; API::public() for everyone
    */
   public static function get(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('GET', $path, $callback, $permission);
@@ -65,7 +67,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission Who may call the route; API::public() for everyone
    */
   public static function post(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('POST', $path, $callback, $permission);
@@ -73,7 +75,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission Who may call the route; API::public() for everyone
    */
   public static function put(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('PUT', $path, $callback, $permission);
@@ -81,7 +83,7 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission Who may call the route; API::public() for everyone
    */
   public static function delete(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('DELETE', $path, $callback, $permission);
@@ -89,10 +91,20 @@ class API extends Singleton {
 
   /**
    * @param callable(Request): mixed             $callback
-   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission
+   * @param callable(WP_REST_Request<array<string,mixed>>): (bool|WP_Error)|null $permission Who may call the route; API::public() for everyone
    */
   public static function patch(string $path, callable $callback, ?callable $permission = null): self {
     return self::addRoute('PATCH', $path, $callback, $permission);
+  }
+
+  /**
+   * The permission of a route open to everyone on purpose: `API::get('/products', $callback, API::public())`.
+   * A route declared without a permission is refused (exception in development, 401 in production).
+   *
+   * @return Closure(): bool
+   */
+  public static function public(): Closure {
+    return static fn (): bool => true;
   }
 
   /**
@@ -151,6 +163,14 @@ class API extends Singleton {
       throw new InvalidArgumentException('Route collision: ' . $key);
     }
 
+    if ($permission === null && Fern::isDev()) {
+      throw new InvalidArgumentException(sprintf(
+        'REST route %s %s has no permission: pass a permission callback as the third argument, or API::public() to open it to everyone on purpose.',
+        $method,
+        $path,
+      ));
+    }
+
     $route = [
       'path' => $path,
       'method' => $method,
@@ -173,8 +193,22 @@ class API extends Singleton {
    */
   private function wrapPermissionCallback(?callable $callback): callable {
     return function (WP_REST_Request $request) use ($callback): bool|WP_Error {
+      // A route declared without a permission (production only: development refuses it) is closed.
       if ($callback === null) {
-        return true;
+        if ($this->config['useFernReply'] ?? false) {
+          $reply = new Reply(401, [
+            'message' => 'Unauthorized',
+            'code' => 401,
+            'success' => false,
+          ]);
+          $reply->send();
+          // Unreachable: Reply::send() always terminates via terminate()'s exit; it never returns here.
+          // @codeCoverageIgnoreStart
+          exit;
+          // @codeCoverageIgnoreEnd
+        }
+
+        return new WP_Error('rest_forbidden', 'Unauthorized', ['status' => 401]);
       }
 
       $result = $callback($request);

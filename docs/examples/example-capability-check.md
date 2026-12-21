@@ -9,7 +9,7 @@ You have admin-only actions for managing users, content moderation, and settings
 ## File Structure
 
 ```
-src/App/Controllers/AdminUsersController.php
+src/App/Controllers/Admin/AdminUsersController.php
 resources/src/pages/AdminUsers.astro
 resources/src/components/UserManager.tsx
 ```
@@ -21,9 +21,10 @@ resources/src/components/UserManager.tsx
 
 declare(strict_types=1);
 
-namespace App\Controllers;
+namespace App\Controllers\Admin;
 
-use App\Services\Controllers\ViewController;
+use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\Controller\AdminController;
@@ -31,11 +32,16 @@ use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
+use Fern\Core\Utils\Types;
+use WP_User;
 
-class AdminUsersController extends ViewController implements Controller {
+class AdminUsersController extends Singleton implements Controller {
     use AdminController;
 
     public static string $handle = 'manage-users';
+
+    /** @var array<int, string> The roles this page may give */
+    private const ALLOWED_ROLES = ['subscriber', 'contributor', 'author', 'editor'];
 
     /**
      * Configure admin menu
@@ -46,9 +52,8 @@ class AdminUsersController extends ViewController implements Controller {
         return [
             'page_title' => 'User Management',
             'menu_title' => 'Manage Users',
-            'capability' => 'list_users',
-            'menu_slug' => 'manage-users',
-            'icon_url' => 'dashicons-admin-users',
+            'capability' => 'list_users', // to see the page, and to call any of its actions
+            'icon' => 'dashicons-admin-users',
         ];
     }
 
@@ -60,11 +65,14 @@ class AdminUsersController extends ViewController implements Controller {
      * @return Reply The HTTP reply with rendered view
      */
     public function handle(Request $request): Reply {
-        $users = $this->getUsers();
-
         return new Reply(200, Views::render('AdminUsers', [
             'title' => 'User Management',
-            'users' => $users,
+            'users' => $this->getUsers(),
+            'userCan' => [
+                'create_users' => current_user_can('create_users'),
+                'delete_users' => current_user_can('delete_users'),
+                'promote_users' => current_user_can('promote_users'),
+            ],
             'nonces' => [
                 'create_user' => wp_create_nonce('create_user'),
                 'update_user' => wp_create_nonce('update_user'),
@@ -81,26 +89,31 @@ class AdminUsersController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with creation result
      */
+    #[Action]
     #[Nonce('create_user')]
     #[RequireCapabilities(['create_users'])]
     public function createUser(Request $request): Reply {
         $action = $request->getAction();
 
-        $username = sanitize_user($action->get('username', ''));
-        $email = sanitize_email($action->get('email', ''));
-        $role = sanitize_key($action->get('role', 'subscriber'));
+        $username = sanitize_user(Types::getSafeString($action->get('username')));
+        $email = sanitize_email(Types::getSafeString($action->get('email')));
+        $role = sanitize_key(Types::getSafeString($action->get('role', 'subscriber')));
 
-        if (empty($username) || empty($email)) {
+        if ($username === '' || $email === '') {
             return new Reply(400, [
-                'success' => false,
                 'message' => 'Username and email are required',
             ]);
         }
 
         if (!is_email($email)) {
             return new Reply(400, [
-                'success' => false,
                 'message' => 'Invalid email address',
+            ]);
+        }
+
+        if (!in_array($role, self::ALLOWED_ROLES, true)) {
+            return new Reply(400, [
+                'message' => 'Invalid role',
             ]);
         }
 
@@ -108,16 +121,13 @@ class AdminUsersController extends ViewController implements Controller {
 
         if (is_wp_error($userId)) {
             return new Reply(500, [
-                'success' => false,
                 'message' => $userId->get_error_message(),
             ]);
         }
 
-        $user = new \WP_User($userId);
-        $user->set_role($role);
+        (new WP_User($userId))->set_role($role);
 
         return new Reply(200, [
-            'success' => true,
             'message' => 'User created successfully',
             'user_id' => $userId,
         ]);
@@ -130,6 +140,7 @@ class AdminUsersController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with update result
      */
+    #[Action]
     #[Nonce('update_user')]
     #[RequireCapabilities(['edit_users'])]
     public function updateUser(Request $request): Reply {
@@ -138,28 +149,30 @@ class AdminUsersController extends ViewController implements Controller {
 
         if ($userId === 0) {
             return new Reply(400, [
-                'success' => false,
                 'message' => 'User ID is required',
             ]);
         }
 
-        $updateData = [
-            'ID' => $userId,
-            'user_email' => sanitize_email($action->get('email', '')),
-            'display_name' => sanitize_text_field($action->get('display_name', '')),
-        ];
+        // The attribute checks a capability; this one checks it for this user.
+        if (!current_user_can('edit_user', $userId)) {
+            return new Reply(403, [
+                'message' => 'You cannot edit this user',
+            ]);
+        }
 
-        $result = wp_update_user($updateData);
+        $result = wp_update_user([
+            'ID' => $userId,
+            'user_email' => sanitize_email(Types::getSafeString($action->get('email'))),
+            'display_name' => sanitize_text_field(Types::getSafeString($action->get('display_name'))),
+        ]);
 
         if (is_wp_error($result)) {
             return new Reply(500, [
-                'success' => false,
                 'message' => $result->get_error_message(),
             ]);
         }
 
         return new Reply(200, [
-            'success' => true,
             'message' => 'User updated successfully',
         ]);
     }
@@ -171,6 +184,7 @@ class AdminUsersController extends ViewController implements Controller {
      *
      * @return Reply The HTTP reply with deletion result
      */
+    #[Action]
     #[Nonce('delete_user')]
     #[RequireCapabilities(['delete_users'])]
     public function deleteUser(Request $request): Reply {
@@ -179,81 +193,83 @@ class AdminUsersController extends ViewController implements Controller {
 
         if ($userId === 0) {
             return new Reply(400, [
-                'success' => false,
                 'message' => 'User ID is required',
             ]);
         }
 
         if ($userId === get_current_user_id()) {
             return new Reply(403, [
-                'success' => false,
                 'message' => 'You cannot delete yourself',
             ]);
         }
 
-        $deleted = wp_delete_user($userId);
+        if (!current_user_can('delete_user', $userId)) {
+            return new Reply(403, [
+                'message' => 'You cannot delete this user',
+            ]);
+        }
 
-        if (!$deleted) {
+        // wp_delete_user() is loaded in the admin, where admin actions run (on admin_init).
+        if (!wp_delete_user($userId)) {
             return new Reply(500, [
-                'success' => false,
                 'message' => 'Failed to delete user',
             ]);
         }
 
         return new Reply(200, [
-            'success' => true,
             'message' => 'User deleted successfully',
         ]);
     }
 
     /**
-     * Promote user to editor (requires promote_users and edit_users)
+     * Change a user's role (requires promote_users and edit_users)
      *
      * @param Request $request The HTTP request
      *
      * @return Reply The HTTP reply with promotion result
      */
+    #[Action]
     #[Nonce('promote_user')]
     #[RequireCapabilities(['promote_users', 'edit_users'])]
     public function promoteUser(Request $request): Reply {
         $action = $request->getAction();
         $userId = absint($action->get('user_id', 0));
-        $newRole = sanitize_key($action->get('role', 'editor'));
+        $newRole = sanitize_key(Types::getSafeString($action->get('role', 'editor')));
 
         if ($userId === 0) {
             return new Reply(400, [
-                'success' => false,
                 'message' => 'User ID is required',
             ]);
         }
 
-        $allowedRoles = ['subscriber', 'contributor', 'author', 'editor'];
-
-        if (!in_array($newRole, $allowedRoles, true)) {
+        if (!in_array($newRole, self::ALLOWED_ROLES, true)) {
             return new Reply(400, [
-                'success' => false,
                 'message' => 'Invalid role',
             ]);
         }
 
-        $user = new \WP_User($userId);
-        $user->set_role($newRole);
+        if ($userId === get_current_user_id() || !current_user_can('promote_user', $userId)) {
+            return new Reply(403, [
+                'message' => 'You cannot change the role of this user',
+            ]);
+        }
+
+        (new WP_User($userId))->set_role($newRole);
 
         return new Reply(200, [
-            'success' => true,
-            'message' => "User promoted to {$newRole}",
+            'message' => "Role changed to {$newRole}",
         ]);
     }
 
     /**
-     * Get all users
+     * Get the first 50 users
      *
      * @return array<int, array<string, mixed>> Users data
      */
     private function getUsers(): array {
         $users = get_users(['number' => 50]);
 
-        return array_map(fn($user) => [
+        return array_map(fn (WP_User $user): array => [
             'id' => $user->ID,
             'username' => $user->user_login,
             'email' => $user->user_email,
@@ -263,6 +279,8 @@ class AdminUsersController extends ViewController implements Controller {
     }
 }
 ```
+
+`#[RequireCapabilities]` calls `current_user_can()` with each listed capability and no object: it answers "may this user delete users?", not "may this user delete user 12?". For a check on one object, call `current_user_can('delete_user', $userId)` in the action, as above.
 
 ## Frontend Component
 
@@ -304,7 +322,7 @@ export default function UserManager(props: UserManagerProps) {
     setError(null);
     setMessage(null);
 
-    const { data, error: actionError } = await callAction(
+    const reply = await callAction<{ message: string }>(
       'deleteUser',
       { user_id: userId },
       props.nonces.delete_user
@@ -312,17 +330,15 @@ export default function UserManager(props: UserManagerProps) {
 
     setLoading(false);
 
-    if (actionError) {
-      setError('Failed to delete user. You may not have permission.');
+    if (reply.status === 'error') {
+      setError(reply.error.status === 403
+        ? 'You do not have permission to delete this user.'
+        : reply.error.message);
       return;
     }
 
-    if (data?.success) {
-      setMessage(data.message);
-      setUsers(users().filter(u => u.id !== userId));
-    } else {
-      setError(data?.message || 'Failed to delete user');
-    }
+    setMessage(reply.data.message);
+    setUsers(users().filter(u => u.id !== userId));
   };
 
   const promoteUser = async (userId: number, newRole: string) => {
@@ -330,7 +346,7 @@ export default function UserManager(props: UserManagerProps) {
     setError(null);
     setMessage(null);
 
-    const { data, error: actionError } = await callAction(
+    const reply = await callAction<{ message: string }>(
       'promoteUser',
       { user_id: userId, role: newRole },
       props.nonces.promote_user
@@ -338,20 +354,18 @@ export default function UserManager(props: UserManagerProps) {
 
     setLoading(false);
 
-    if (actionError) {
-      setError('Failed to promote user. You may not have permission.');
+    if (reply.status === 'error') {
+      setError(reply.error.status === 403
+        ? 'You do not have permission to change this role.'
+        : reply.error.message);
       return;
     }
 
-    if (data?.success) {
-      setMessage(data.message);
-      // Update user in list
-      setUsers(users().map(u =>
-        u.id === userId ? { ...u, role: newRole } : u
-      ));
-    } else {
-      setError(data?.message || 'Failed to promote user');
-    }
+    setMessage(reply.data.message);
+    // Update user in list
+    setUsers(users().map(u =>
+      u.id === userId ? { ...u, role: newRole } : u
+    ));
   };
 
   return (
@@ -416,86 +430,74 @@ export default function UserManager(props: UserManagerProps) {
 
 ### Common Capabilities
 
-```php
-// Read content
-'read' // Basic read access
-
-// Posts
-'edit_posts'
-'publish_posts'
-'delete_posts'
-
-// Pages
-'edit_pages'
-'publish_pages'
-'delete_pages'
-
-// Users
-'list_users'
-'create_users'
-'edit_users'
-'delete_users'
-'promote_users'
-
-// Administration
-'manage_options' // Settings access
-'activate_plugins'
-'edit_theme_options'
-'manage_categories'
-
-// Uploads
-'upload_files'
-```
+| Area | Capabilities |
+|------|--------------|
+| Read content | `read` (every logged-in user) |
+| Posts | `edit_posts`, `publish_posts`, `delete_posts` |
+| Pages | `edit_pages`, `publish_pages`, `delete_pages` |
+| Users | `list_users`, `create_users`, `edit_users`, `delete_users`, `promote_users` |
+| Administration | `manage_options` (settings), `activate_plugins`, `edit_theme_options`, `manage_categories` |
+| Uploads | `upload_files` |
 
 ### Role Capabilities
 
-```php
-// Subscriber: read
-// Contributor: edit_posts, delete_posts
-// Author: publish_posts, upload_files
-// Editor: publish_pages, edit_others_posts
-// Administrator: ALL capabilities
-```
+- Subscriber: `read`
+- Contributor: `edit_posts`, `delete_posts`
+- Author: `publish_posts`, `upload_files`
+- Editor: `publish_pages`, `edit_others_posts`
+- Administrator: all capabilities on a single site
 
 ## Multiple Capabilities (AND Logic)
 
 ```php
 // User MUST have ALL listed capabilities
+#[Action]
 #[RequireCapabilities(['edit_posts', 'publish_posts', 'upload_files'])]
 public function createPost(Request $request): Reply {
     // Only executes if user has all three capabilities
+    return new Reply(200, ['message' => 'Created']);
 }
 ```
 
+`#[RequireCapabilities]` needs at least one capability: `#[RequireCapabilities([])]` refuses every call (and throws at the controller scan in development).
+
 ## Custom Capabilities
 
-You can create custom capabilities for your plugin/theme:
+You can create custom capabilities for your plugin/theme. A role keeps its capabilities in the database, so add them once, for example when the theme is activated (in an underscore file of `App/`, such as `src/App/_capabilities.php`):
 
 ```php
-// Add custom capability to a role
-$role = get_role('editor');
-$role->add_cap('manage_products');
+use Fern\Core\Wordpress\Events;
 
-// Use in attribute
+Events::on('after_switch_theme', function (): void {
+    get_role('editor')?->add_cap('manage_products');
+    get_role('administrator')?->add_cap('manage_products');
+});
+```
+
+Then require it like any other capability:
+
+```php
+#[Action]
 #[RequireCapabilities(['manage_products'])]
 public function updateProduct(Request $request): Reply {
     // ...
+    return new Reply(200, ['message' => 'Product updated']);
 }
 ```
 
 ## Error Responses
 
-When a user lacks required capabilities:
+When a user lacks required capabilities, the `#[RequireCapabilities]` attribute answers 403 before the action runs. In production the body is the plain text `Forbidden`. In development it is JSON that names the missing capability:
 
 ```json
 {
-  "success": false,
-  "message": "You do not have permission to perform this action",
-  "status": 403
+  "code": "missing_capability",
+  "message": "Validation failed for method App\\Controllers\\Admin\\AdminUsersController::createUser - Missing required capability: create_users",
+  "action": "createUser",
+  "controller": "App\\Controllers\\Admin\\AdminUsersController",
+  "actions": ["createUser", "deleteUser", "promoteUser", "updateUser"]
 }
 ```
-
-The `#[RequireCapabilities]` attribute automatically returns a 403 Forbidden response.
 
 ## Best Practices
 
@@ -508,22 +510,14 @@ The `#[RequireCapabilities]` attribute automatically returns a 403 Forbidden res
 
 ## Frontend Capability Checking
 
-Pass user capabilities to frontend for UI hiding:
+Pass the user's capabilities to the view to hide what they cannot use, as `handle()` does above:
 
 ```php
-public function handle(Request $request): Reply {
-    $currentUser = wp_get_current_user();
-
-    return new Reply(200, Views::render('AdminUsers', [
-        'users' => $this->getUsers(),
-        'userCan' => [
-            'create_users' => current_user_can('create_users'),
-            'delete_users' => current_user_can('delete_users'),
-            'promote_users' => current_user_can('promote_users'),
-        ],
-        'nonces' => [/* ... */],
-    ]));
-}
+'userCan' => [
+    'create_users' => current_user_can('create_users'),
+    'delete_users' => current_user_can('delete_users'),
+    'promote_users' => current_user_can('promote_users'),
+],
 ```
 
 ```tsx
@@ -538,9 +532,10 @@ public function handle(Request $request): Reply {
 ## Key Points
 
 - `#[RequireCapabilities]` validates WordPress user capabilities
-- Requires array of capability strings
+- Requires an array of at least one capability string
 - ALL capabilities must be satisfied (AND logic)
 - Returns 403 Forbidden automatically if check fails
+- On an admin controller, the page's `capability` (from `configure()`) is checked first: a user without it gets 404
 - Works with built-in and custom capabilities
 - Combine with `#[Nonce]` for complete security
 - Check capabilities on server, hide UI on client

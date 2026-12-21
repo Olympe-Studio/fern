@@ -39,14 +39,19 @@ function makeRequest(array $overrides = []): Request {
 final class InputControlledRequest extends Request {
   public static string|false $input = '';
 
+  public static int $reads = 0;
+
   public static function build(string|false $input): self {
     self::$input = $input;
+    self::$reads = 0;
     Request::flushInstances();
 
     return self::getInstance();
   }
 
   protected function readInput(): string|false {
+    self::$reads++;
+
     return self::$input;
   }
 }
@@ -236,6 +241,34 @@ describe('body parsing', function (): void {
 
     expect($multipart)->toBe($sent)
       ->and($json)->toBe($sent);
+  });
+
+  it('reads and decodes the body on its first read only, not when the request is built', function (string $contentType, string $input, array $body): void {
+    $_SERVER['REQUEST_METHOD'] = 'POST';
+    $_SERVER['CONTENT_TYPE'] = $contentType;
+    stubRequestBoot(['headers' => ['X-Fern-Action' => 'save']]);
+
+    $req = InputControlledRequest::build($input);
+    $isAction = $req->isAction();
+    $readsBeforeFirstUse = InputControlledRequest::$reads;
+
+    expect($isAction)->toBeTrue()
+      ->and($readsBeforeFirstUse)->toBe(0)
+      ->and($req->getBodyParam('name'))->toBe('Jane')
+      ->and($req->getBody())->toBe($body)
+      ->and(InputControlledRequest::$reads)->toBe(1);
+  })->with([
+    'json' => ['application/json', '{"name":"Jane"}', ['name' => 'Jane']],
+    'urlencoded' => ['application/x-www-form-urlencoded', 'name=Jane', ['name' => 'Jane']],
+  ]);
+
+  it('reads the uploaded files of a multipart body on their first read', function (): void {
+    $_SERVER['REQUEST_METHOD'] = 'PUT';
+    $_SERVER['CONTENT_TYPE'] = 'multipart/form-data; boundary=xyz';
+    $files = ['doc' => ['name' => 'a.pdf', 'type' => 'application/pdf', 'tmp_name' => '/tmp/php9', 'error' => 0, 'size' => 3]];
+    stubRequestBoot();
+
+    expect(MultipartControlledRequest::build([['name' => 'Bob'], $files])->getFiles())->toBe($files);
   });
 
   it('reads a multipart body sent with PUT through the request body parser, keeping its backslashes', function (): void {
@@ -486,6 +519,15 @@ describe('current id resolution', function (): void {
     expect($req->getId())->toBe(5);
   });
 
+  it('gives the ID of the post the main query found, though the request was built before it ran', function (): void {
+    Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value): mixed => $value);
+    $req = makeRequest(['the_ID' => false]);
+
+    Functions\when('get_the_ID')->justReturn(42);
+
+    expect($req->getId())->toBe(42);
+  });
+
   it('exposes getCurrentId directly', function (): void {
     Functions\when('apply_filters')->alias(static fn (string $hook, mixed $value): mixed => $value);
 
@@ -696,6 +738,22 @@ describe('sitemap detection', function (): void {
     $_SERVER['REQUEST_URI'] = '/sitemap.html';
 
     expect(makeRequest(['home_url' => 'https://example.test'])->isSitemap())->toBeFalse();
+  });
+
+  it('ignores a query string that names a sitemap', function (string $uri): void {
+    $_SERVER['REQUEST_URI'] = $uri;
+
+    expect(makeRequest(['home_url' => 'https://example.test'])->isSitemap())->toBeFalse();
+  })->with([
+    'param value' => ['/en/author/jane/?x=sitemap.xml'],
+    'param path' => ['/en/author/jane/?x=/a/sitemap.xml'],
+    'fragment' => ['/en/author/jane/#sitemap.xml'],
+  ]);
+
+  it('detects a sitemap path that carries a query string', function (): void {
+    $_SERVER['REQUEST_URI'] = '/en/sitemap.xml?page=2';
+
+    expect(makeRequest(['home_url' => 'https://example.test'])->isSitemap())->toBeTrue();
   });
 });
 

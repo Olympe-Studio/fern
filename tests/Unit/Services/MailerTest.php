@@ -43,6 +43,28 @@ function setFernDev(bool $value): void {
   (new ReflectionProperty(Fern::class, 'isDev'))->setValue(null, $value);
 }
 
+/**
+ * Boot the mailer with a config and run its phpmailer_init callback on a PHPMailer
+ */
+function bootMailerWith(array $config): PHPMailer\PHPMailer\PHPMailer {
+  setFernDev(false);
+  Config::getInstance()->setConfig(['mailer' => $config]);
+
+  $captured = null;
+  Actions\expectAdded('phpmailer_init')->once()->whenHappen(static function ($callback) use (&$captured): void {
+    $captured = $callback;
+  });
+  Filters\expectAdded('wp_mail_from')->once();
+  Filters\expectAdded('wp_mail_from_name')->once();
+
+  Mailer::boot();
+
+  $mailer = new PHPMailer\PHPMailer\PHPMailer();
+  $captured($mailer);
+
+  return $mailer;
+}
+
 describe('getConfig', function (): void {
   it('reads the mailer config from Config', function (): void {
     Config::getInstance()->setConfig(['mailer' => ['host' => 'x']]);
@@ -138,7 +160,7 @@ describe('boot', function (): void {
     $result = $captured($mailer);
 
     expect($mailer->isSMTPCalled)->toBeTrue()
-      ->and($mailer->SMTPAutoTLS)->toBeFalse()
+      ->and($mailer->SMTPAutoTLS)->toBeTrue()
       ->and($mailer->SMTPAuth)->toBeTrue()
       ->and($mailer->SMTPDebug)->toBe(PHPMailer\PHPMailer\SMTP::DEBUG_OFF)
       ->and($mailer->SMTPSecure)->toBe('tls')
@@ -167,6 +189,32 @@ describe('boot', function (): void {
     $captured($mailer);
 
     expect($mailer->SMTPDebug)->toBe(PHPMailer\PHPMailer\SMTP::DEBUG_SERVER);
+  });
+
+  it('lets PHPMailer switch to TLS when the server offers STARTTLS, without an encryption setting', function (): void {
+    $config = validMailerConfig();
+    unset($config['encryption']);
+
+    $mailer = bootMailerWith($config);
+
+    expect($mailer->SMTPAutoTLS)->toBeTrue()
+      ->and($mailer->SMTPSecure)->toBe('');
+  });
+
+  it('sends in clear and without credentials to a local SMTP when encryption is none', function (): void {
+    $mailer = bootMailerWith([
+      'from_name' => 'Acme',
+      'from_address' => 'no-reply@acme.test',
+      'host' => 'mailpit',
+      'port' => 1025,
+      'encryption' => 'none',
+    ]);
+
+    expect($mailer->SMTPAutoTLS)->toBeFalse()
+      ->and($mailer->SMTPSecure)->toBe('')
+      ->and($mailer->SMTPAuth)->toBeFalse()
+      ->and($mailer->Host)->toBe('mailpit')
+      ->and($mailer->Port)->toBe(1025);
   });
 
 });

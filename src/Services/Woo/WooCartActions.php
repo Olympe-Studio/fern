@@ -6,6 +6,7 @@ namespace Fern\Core\Services\Woo;
 
 use \WC_Cart;
 use Exception;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
@@ -30,8 +31,35 @@ trait WooCartActions {
   private const MAX_BATCH_ITEMS = 50;
 
   /**
+   * Wrong coupon codes a WooCommerce session may try
+   */
+  private const COUPON_ATTEMPT_LIMIT = 10;
+
+  /**
+   * Seconds over which the wrong coupon codes of a session add up
+   */
+  private const COUPON_ATTEMPT_WINDOW = 600;
+
+  /**
+   * Session key holding the times of the session's wrong coupon codes
+   */
+  private const COUPON_FAILURES_KEY = 'fern_coupon_failures';
+
+  /**
+   * Hooks on which WooCommerce recalculates the cart totals after a change
+   */
+  private const RECALCULATING_HOOKS = [
+    'woocommerce_add_to_cart',
+    'woocommerce_applied_coupon',
+    'woocommerce_removed_coupon',
+    'woocommerce_cart_item_removed',
+    'woocommerce_cart_item_restored',
+  ];
+
+  /**
    * Get the ecommerce content
    */
+  #[Action]
   public function getEcommerceContent(Request $_): Reply {
     return new Reply(200, [
       'success' => true,
@@ -42,6 +70,7 @@ trait WooCartActions {
   /**
    * Get initial cart and shop states
    */
+  #[Action]
   public function getInitialState(Request $_): Reply {
     try {
       $this->calculateCartTotals();
@@ -62,6 +91,7 @@ trait WooCartActions {
   /**
    * Clear the entire cart
    */
+  #[Action]
   public function clearCart(Request $_): Reply {
     try {
       $this->resetCart();
@@ -86,6 +116,7 @@ trait WooCartActions {
    * `message` and a stable `code`: invalid_quantity, variation_required, not_purchasable,
    * out_of_stock, insufficient_stock or add_failed.
    */
+  #[Action]
   public function addToCart(Request $request): Reply {
     $action = $request->getAction();
     $line = $this->cartLineArgs([
@@ -115,6 +146,7 @@ trait WooCartActions {
    * @param Request $request Contains array of items with product_id, quantity, variation_id, variation
    * @return Reply Response with success status and batch operation results
    */
+  #[Action]
   public function batchAddToCart(Request $request): Reply {
     $action = $request->getAction();
     $items = $action->get('items') ?? [];
@@ -155,11 +187,26 @@ trait WooCartActions {
   }
 
   /**
-   * Apply a coupon to the cart
+   * Apply a coupon to the cart.
+   *
+   * A WooCommerce session may try 10 wrong codes per 10 minutes (filters `fern:woo:coupon_attempt_limit`, 0 turning
+   * the limit off, and `fern:woo:coupon_attempt_window` in seconds); past that, it gets a 429 and the code is not tried.
    */
+  #[Action]
   public function applyCoupon(Request $request): Reply {
     $coupon = wc_format_coupon_code(Types::getSafeString($request->getAction()->get('coupon')));
-    $appliedCoupons = $this->getCart()->get_applied_coupons();
+    $cart = $this->getCart();
+    $failures = $this->couponFailures();
+    $limit = Types::getSafeInt(Filters::apply('fern:woo:coupon_attempt_limit', self::COUPON_ATTEMPT_LIMIT));
+
+    if ($limit > 0 && count($failures) >= $limit) {
+      return new Reply(429, [
+        'success' => false,
+        'message' => Woocommerce::getText('errors.too_many_coupon_attempts'),
+      ]);
+    }
+
+    $appliedCoupons = $cart->get_applied_coupons();
 
     if (is_array($appliedCoupons) && in_array($coupon, $appliedCoupons, true)) {
       return new Reply(400, [
@@ -169,11 +216,13 @@ trait WooCartActions {
     }
 
     $noticeCount = count($this->errorNotices());
-    $success = $this->getCart()->apply_coupon($coupon);
+    $success = $this->withoutRecalculation($cart, fn() => $cart->apply_coupon($coupon));
     $this->dropErrorNoticesSince($noticeCount);
     $this->calculateCartTotals();
 
     if (!$success) {
+      $this->countCouponFailure($failures);
+
       return new Reply(400, [
         'success' => false,
         'message' => Woocommerce::getText('errors.invalid_coupon'),
@@ -192,6 +241,7 @@ trait WooCartActions {
    *
    * Only available to editor+ users (used for share-cart links).
    */
+  #[Action]
   #[RequireCapabilities(['edit_others_posts'])]
   public function validateCoupon(Request $request): Reply {
     $action = $request->getAction();
@@ -236,9 +286,11 @@ trait WooCartActions {
   /**
    * Remove a coupon from the cart
    */
+  #[Action]
   public function removeCoupon(Request $request): Reply {
     $coupon = wc_format_coupon_code(Types::getSafeString($request->getAction()->get('coupon')));
-    $removed = $this->getCart()->remove_coupon($coupon);
+    $cart = $this->getCart();
+    $removed = $this->withoutRecalculation($cart, fn() => $cart->remove_coupon($coupon));
     $this->calculateCartTotals();
 
     if (!$removed) {
@@ -258,6 +310,7 @@ trait WooCartActions {
   /**
    * Remove an item from cart
    */
+  #[Action]
   public function removeFromCart(Request $request): Reply {
     $action = $request->getAction();
     $cartItemKey = $action->get('cart_item_key');
@@ -270,7 +323,8 @@ trait WooCartActions {
     }
 
     try {
-      $removed = $this->getCart()->remove_cart_item($cartItemKey);
+      $cart = $this->getCart();
+      $removed = $this->withoutRecalculation($cart, fn() => $cart->remove_cart_item($cartItemKey));
       $this->calculateCartTotals();
 
       if (!$removed) {
@@ -299,6 +353,7 @@ trait WooCartActions {
    * A new variation replaces the line in place, and WooCommerce refusing it keeps the old line.
    * A key no longer in the cart replies `item_not_found` with the cart as it is.
    */
+  #[Action]
   public function updateCartItem(Request $request): Reply {
     $action = $request->getAction();
     $cartItemKey = Types::getSafeString($action->get('cart_item_key'));
@@ -332,7 +387,12 @@ trait WooCartActions {
 
   /**
    * Update cart item quantity
+   *
+   * Applies the rules of the WooCommerce cart form: the `woocommerce_update_cart_validation` filter
+   * and at most one of a product sold individually. A refused quantity replies 400 with the reason
+   * in `message` and leaves the line as it was.
    */
+  #[Action]
   public function updateCartItemQuantity(Request $request): Reply {
     $action = $request->getAction();
     $cartItemKey = Types::getSafeString($action->get('cart_item_key'));
@@ -354,10 +414,19 @@ trait WooCartActions {
         return $this->missingCartItemReply();
       }
 
+      $refusal = $this->quantityRefusal($cartItemKey, $existingCartItem, $quantity);
+
+      if ($refusal !== null) {
+        return new Reply(400, [
+          'success' => false,
+          'message' => $refusal,
+        ]);
+      }
+
       // Preserve original order by memorising the index before the update
       $oldIndex = array_search($cartItemKey, array_keys($cart->get_cart()), true);
 
-      $updated = $cart->set_quantity($cartItemKey, $quantity);
+      $updated = $this->withoutRecalculation($cart, fn() => $cart->set_quantity($cartItemKey, $quantity, false));
 
       // If WooCommerce internally moved the line we restore it at its previous position
       if ($updated && $oldIndex !== false) {
@@ -384,6 +453,35 @@ trait WooCartActions {
         'message' => $e->getMessage(),
       ]);
     }
+  }
+
+  /**
+   * Why the cart rules of WooCommerce refuse a new quantity for a line, null when they accept it
+   *
+   * Applies the checks of the WooCommerce cart form: the `woocommerce_update_cart_validation`
+   * filter, then at most one of a product sold individually. A refusal by the filter reads the
+   * error notice it queued, as plain text; the error notices queued meanwhile are then removed.
+   *
+   * @param array<mixed> $cartItem The line as WooCommerce holds it
+   */
+  private function quantityRefusal(string $cartItemKey, array $cartItem, int $quantity): ?string {
+    $noticeCount = count($this->errorNotices());
+    $passed = (bool) apply_filters('woocommerce_update_cart_validation', true, $cartItemKey, $cartItem, $quantity);
+    $notices = array_slice($this->errorNotices(), $noticeCount);
+    $product = $cartItem['data'] ?? null;
+    $refusal = match (true) {
+      $product instanceof WC_Product && $quantity > 1 && $product->is_sold_individually() => sprintf(__('You can only have 1 %s in your cart.', 'woocommerce'), $product->get_name()),
+      !$passed => $this->noticeText(end($notices)),
+      default => null,
+    };
+
+    if ($refusal === null) {
+      return null;
+    }
+
+    $this->dropErrorNoticesSince($noticeCount);
+
+    return $refusal !== '' ? $refusal : 'Failed to update cart item quantity';
   }
 
   /**
@@ -425,6 +523,7 @@ trait WooCartActions {
   /**
    * Get current cart contents
    */
+  #[Action]
   public function getCartContents(Request $request): Reply {
     $this->calculateCartTotals();
 
@@ -478,6 +577,7 @@ trait WooCartActions {
   protected function formatCartItems(WC_Cart $cart): array {
     $cartItems = $cart->get_cart();
     $formattedItems = [];
+    $variableProductData = [];
 
     if (!is_array($cartItems)) {
       return [];
@@ -485,6 +585,7 @@ trait WooCartActions {
 
     // Sort by position so smaller values (older items) come first.
     uasort($cartItems, static fn(array $a, array $b): int => ($a['position'] ?? 0) <=> ($b['position'] ?? 0));
+    $this->primeLineImages($cartItems);
 
     foreach ($cartItems as $cart_item_key => $cart_item) {
       try {
@@ -528,7 +629,8 @@ trait WooCartActions {
         ];
 
         if ($parent_product !== null && $parent_product?->is_type('variable')) {
-          $item['productData'] = $this->getVariableProductData($parent_product);
+          // Lines of one variable product share its variations, read once
+          $item['productData'] = $variableProductData[$productId] ??= $this->getVariableProductData($parent_product);
         }
 
         $formattedItems[] = $item;
@@ -539,6 +641,29 @@ trait WooCartActions {
     }
 
     return $formattedItems;
+  }
+
+  /**
+   * Load the images of every cart line in one query, before each line reads its url
+   *
+   * @param array<mixed> $cartItems
+   */
+  private function primeLineImages(array $cartItems): void {
+    $imageIds = [];
+
+    foreach ($cartItems as $cartItem) {
+      $product = is_array($cartItem) ? ($cartItem['data'] ?? null) : null;
+
+      if ($product instanceof WC_Product) {
+        $imageIds[] = Types::getSafeInt($product->get_image_id());
+      }
+    }
+
+    $imageIds = array_values(array_unique(array_filter($imageIds)));
+
+    if ($imageIds !== []) {
+      _prime_post_caches($imageIds, false, true);
+    }
   }
 
   /**
@@ -703,6 +828,8 @@ trait WooCartActions {
 
   /**
    * Calculate cart totals
+   *
+   * WC_Cart::calculate_totals() runs the shipping and the fees itself, once the line totals they read are known.
    */
   private function calculateCartTotals(): void {
     $cart = $this->getCart();
@@ -710,15 +837,38 @@ trait WooCartActions {
     // Ensure all cart lines have a valid position before totals are calculated or data formatted.
     $this->ensureCartPositions($cart);
 
-    $cart->calculate_shipping();
-    $cart->calculate_fees();
-
     // Hook to determine if taxes should be calculated
     $shouldCalculateTaxes = Filters::apply('fern:woo:should_calculate_taxes', true);
 
     $this->controlTaxCalculation($shouldCalculateTaxes, function () use ($cart) {
       $cart->calculate_totals();
     });
+  }
+
+  /**
+   * Change the cart with the recalculation WooCommerce runs after each change unhooked
+   *
+   * The action then calculates the totals once, with calculateCartTotals().
+   *
+   * @template T
+   *
+   * @param callable(): T $change
+   *
+   * @return T
+   */
+  private function withoutRecalculation(WC_Cart $cart, callable $change): mixed {
+    $unhooked = array_filter(
+      self::RECALCULATING_HOOKS,
+      static fn(string $hook): bool => remove_action($hook, [$cart, 'calculate_totals'], 20),
+    );
+
+    try {
+      return $change();
+    } finally {
+      foreach ($unhooked as $hook) {
+        add_action($hook, [$cart, 'calculate_totals'], 20, 0);
+      }
+    }
   }
 
   /**
@@ -769,6 +919,43 @@ trait WooCartActions {
   }
 
   /**
+   * The times of the wrong coupon codes the WooCommerce session tried within the attempt window
+   *
+   * @return list<int>
+   */
+  private function couponFailures(): array {
+    $stored = $this->wooSession()?->get(self::COUPON_FAILURES_KEY, []);
+    $since = time() - Types::getSafeInt(Filters::apply('fern:woo:coupon_attempt_window', self::COUPON_ATTEMPT_WINDOW));
+
+    return array_values(array_filter(is_array($stored) ? $stored : [], static fn (mixed $at): bool => is_int($at) && $at > $since));
+  }
+
+  /**
+   * Records a wrong coupon code in the WooCommerce session, starting the session of a guest who has none so the
+   * count outlives the request
+   *
+   * @param list<int> $failures The times of the session's earlier wrong codes within the attempt window
+   */
+  private function countCouponFailure(array $failures): void {
+    $session = $this->wooSession();
+
+    if ($session instanceof \WC_Session_Handler && !$session->has_session()) {
+      $session->set_customer_session_cookie(true);
+    }
+
+    $session?->set(self::COUPON_FAILURES_KEY, [...$failures, time()]);
+  }
+
+  /**
+   * The WooCommerce session, null when WooCommerce did not start one
+   */
+  private function wooSession(): ?\WC_Session {
+    $session = WC()->session;
+
+    return $session instanceof \WC_Session ? $session : null;
+  }
+
+  /**
    * Process batch items for cart addition
    *
    * Positions are persisted once every line is in: WooCommerce writes the cart to the
@@ -782,19 +969,15 @@ trait WooCartActions {
   private function processBatchItems(array $items): array {
     $cart = $this->getCart();
     $this->ensureCartPositions($cart);
-    $results = [];
-    $recalculates = remove_action('woocommerce_add_to_cart', [$cart, 'calculate_totals'], 20);
+    $results = $this->withoutRecalculation($cart, function () use ($items, $cart): array {
+      $results = [];
 
-    try {
       foreach ($items as $index => $item) {
         $results[] = ['index' => $index] + $this->tryBatchItem(is_array($item) ? $item : [], $cart);
       }
-    } finally {
-      if ($recalculates) {
-        add_action('woocommerce_add_to_cart', [$cart, 'calculate_totals'], 20, 0);
-        $cart->calculate_totals();
-      }
-    }
+
+      return $results;
+    });
 
     $this->ensureCartPositions($cart);
 
@@ -904,13 +1087,17 @@ trait WooCartActions {
   private function addOrReplaceCartLine(array $line, string $cartItemKey): Reply {
     $product = $this->findProduct($line['product_id']);
     $cart = $this->getCart();
-    $previous = $cartItemKey !== '' ? $this->takeCartLine($cart, $cartItemKey) : null;
-    $this->ensureCartPositions($cart);
     $noticeCount = count($this->errorNotices());
-    $newKey = $this->addCartLine($cart, $line);
+    [$previous, $newKey] = $this->withoutRecalculation($cart, function () use ($cart, $cartItemKey, $line): array {
+      $previous = $cartItemKey !== '' ? $this->takeCartLine($cart, $cartItemKey) : null;
+      $this->ensureCartPositions($cart);
+
+      return [$previous, $this->addCartLine($cart, $line)];
+    });
 
     if ($newKey === null) {
       if ($previous !== null) {
+        // WooCommerce recalculates and saves the cart with the line back
         $cart->restore_cart_item($cartItemKey);
       }
 
@@ -918,6 +1105,7 @@ trait WooCartActions {
     }
 
     $this->placeCartLine($cart, $newKey, $previous);
+    $this->calculateCartTotals();
 
     return new Reply(200, [
       'success' => true,

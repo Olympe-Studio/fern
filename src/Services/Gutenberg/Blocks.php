@@ -9,10 +9,12 @@ use Fern\Core\Factory\Singleton;
 use Fern\Core\Fern;
 use Fern\Core\Logger\Logger;
 use Fern\Core\Services\Views\Views;
+use Fern\Core\Utils\GeneratedFiles;
 use Fern\Core\Utils\JSON;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Events;
 use Fern\Core\Wordpress\Filters;
+use Throwable;
 
 /**
  * Gutenberg Blocks helper service.
@@ -28,12 +30,6 @@ final class Blocks extends Singleton {
    * `fern:gutenberg:manifest_path` filter.
    */
   private const DEFAULT_MANIFEST_PATH = '/public/assets/assets-manifest.json';
-
-  /**
-   * Default cache/transient key for the manifest. Can be overridden via the
-   * `fern:gutenberg:manifest_cache_key` filter.
-   */
-  private const DEFAULT_MANIFEST_CACHE_KEY = '_fern_blocks_manifest';
 
   /**
    * Registered per-block custom data store.
@@ -73,16 +69,18 @@ final class Blocks extends Singleton {
   protected string $manifestPath;
 
   /**
-   * Transient key used for caching the manifest.
-   */
-  protected string $cacheKey;
-
-  /**
    * Cached manifest content.
    *
    * @var array<string,mixed>|null
    */
   protected ?array $manifest = null;
+
+  /**
+   * The external CSS / JS urls of each block page of the manifest, without the shared ones, keyed by lower-case path.
+   *
+   * @var array<string, array{css: array<string>, js: array<string>}>
+   */
+  private array $blockAssets = [];
 
   public function __construct() {
     parent::__construct();
@@ -90,9 +88,6 @@ final class Blocks extends Singleton {
     // Allow consumers to override where the build manifest is located.
     $defaultPath = untrailingslashit(Fern::getRoot()) . self::DEFAULT_MANIFEST_PATH;
     $this->manifestPath = Types::getSafeString(Filters::apply('fern:gutenberg:manifest_path', $defaultPath));
-
-    // Allow consumers to define their own cache key.
-    $this->cacheKey = Types::getSafeString(Filters::apply('fern:gutenberg:manifest_cache_key', self::DEFAULT_MANIFEST_CACHE_KEY));
   }
 
   /* --------------------------------------------------------------------- */
@@ -324,36 +319,30 @@ final class Blocks extends Singleton {
    * Add CSS / JS assets for a given block based on the manifest.
    */
   public function addBlockAssets(string $blockName): void {
-    $name = strtolower($blockName);
-    $path = '/blocks/' . $name;
-    $manifest = $this->getManifest();
+    $path = '/blocks/' . strtolower($blockName);
 
     // Skip if already processed.
     if (isset($this->processedBlocks[$path])) {
       return;
     }
 
-    $pages = $manifest['pages'] ?? [];
-    $pages = is_array($pages) ? array_change_key_case($pages, CASE_LOWER) : [];
+    $this->getManifest();
+    // Processed even when absent from the manifest, so it is logged once.
+    $this->processedBlocks[$path] = true;
 
-    if (!isset($pages[$path]) || !is_array($pages[$path])) {
+    if (!isset($this->blockAssets[$path])) {
       Logger::info('Block not found in manifest: ' . $path);
 
       return;
     }
 
-    $blockData = $pages[$path];
-    $this->processedBlocks[$path] = true;
+    foreach ($this->blockAssets[$path]['css'] as $url) {
+      $this->addAssets('css', $url);
+    }
 
-    $styles = $blockData['styles'] ?? [];
-    $styles = is_array($styles) ? $styles : [];
-    /** @var array<int, array<string, string>> $styles */
-    $this->extractAssets($styles, 'css');
-
-    $scripts = $blockData['scripts'] ?? [];
-    $scripts = is_array($scripts) ? $scripts : [];
-    /** @var array<int, array<string, string>> $scripts */
-    $this->extractAssets($scripts, 'js');
+    foreach ($this->blockAssets[$path]['js'] as $url) {
+      $this->addAssets('js', $url);
+    }
   }
 
   /* --------------------------------------------------------------------- */
@@ -439,7 +428,8 @@ final class Blocks extends Singleton {
   /* --------------------------------------------------------------------- */
 
   /**
-   * Default ACF render_callback referenced by block.json files. Outputs HTML.
+   * Default ACF render_callback referenced by block.json files. Outputs HTML, or a placeholder replaced with it right
+   * after `do_blocks()` when the Remote engine renders the blocks of a content in parallel.
    * Applications can completely override the rendering by hooking
    * `fern:gutenberg:render_block_override` and returning a non-null string.
    *
@@ -483,6 +473,14 @@ final class Blocks extends Singleton {
     $nameAttrs = ['name' => $blockName] + $attrs;
     /** @var array<string, mixed> $nameAttrs */
     $defaultView = ucfirst(self::getBlockName($nameAttrs));
+
+    // Only a simple name may pick the view of a block, with the `.php` extension the Vanilla engine takes off.
+    if (!Views::isSimpleName(str_ends_with($defaultView, '.php') ? substr($defaultView, 0, -4) : $defaultView)) {
+      Logger::warning('Block not rendered: its view name is not a simple name', ['block' => $blockName, 'view' => $defaultView]);
+
+      return;
+    }
+
     $view = Types::getSafeString(Filters::apply('fern:gutenberg:render_block_view', $defaultView, $blockData));
 
     /** @var string|null $html */
@@ -492,60 +490,64 @@ final class Blocks extends Singleton {
     $data = is_array($data) ? $data : [];
     /** @var array<string, mixed> $data */
 
-    if (!is_string($html)) {
-      $html = Views::render($view, $data, true);
-    }
-
     // Allow last-minute modification of produced HTML.
-    $html = Types::getSafeString(Filters::apply('fern:gutenberg:render_block_html', $html, $blockData));
+    $finish = static fn (string $html): string => Types::getSafeString(Filters::apply('fern:gutenberg:render_block_html', $html, $blockData));
 
-    echo $html;
+    // A block of a content may wait for one parallel round with the others: it prints a placeholder until then.
+    echo is_string($html) ? $finish($html) : Views::renderBlockLater($view, $data, $finish);
   }
 
   /**
-   * Helper to register a block from its metadata folder.
+   * Helper to register a block from its metadata folder: WordPress reads its block.json, Fern only provides the render.
    */
   protected function registerBlockPath(string $dir): void {
-    $jsonPath = trailingslashit($dir) . 'block.json';
-
-    if (!file_exists($jsonPath)) {
-      return;
-    }
-
-    $jsonContent = file_get_contents($jsonPath);
-
-    if ($jsonContent === false) {
-      return;
-    }
-
-    // Fallback: parse JSON and register manually.
-    $settings = json_decode($jsonContent, true, 512, JSON_THROW_ON_ERROR);
-
-    if (is_array($settings)) {
-      $settings['render_callback'] = [self::class, 'renderBlock'];
-      /** @var array{render_callback: callable} $settings */
-      register_block_type($dir, $settings);
+    if (file_exists(trailingslashit($dir) . 'block.json')) {
+      register_block_type($dir, ['render_callback' => [self::class, 'renderBlock']]);
     }
   }
 
   /**
-   * Load the manifest from disk or cache.
+   * Load the manifest and the assets of each block: from a generated PHP file, kept by opcache, while the manifest file
+   * has not changed, else from the manifest file, then written to that PHP file for the next requests.
    */
   protected function loadManifest(): void {
-    $cached = get_transient($this->cacheKey);
-
-    if ($cached !== false) {
-      $manifest = is_array($cached) ? $cached : null;
-      /** @var array<string, mixed>|null $manifest */
-      $this->manifest = $manifest;
-
-      return;
-    }
-
-    if (!file_exists($this->manifestPath)) {
+    if (!is_file($this->manifestPath)) {
       throw new Exception('Manifest file not found. Has Astro been built?');
     }
 
+    // The build of the manifest, from a single stat: PHP keeps it for filesize().
+    $build = [$this->manifestPath, filemtime($this->manifestPath), filesize($this->manifestPath)];
+    $file = GeneratedFiles::path(GeneratedFiles::BLOCKS_MANIFEST);
+
+    try {
+      $cached = is_readable($file) ? include $file : null;
+    } catch (Throwable) {
+      $cached = null;
+    }
+
+    // A cache folder PHP cannot write: the data is in the persistent cache.
+    if (!is_array($cached) || ($cached['build'] ?? null) !== $build) {
+      $cached = GeneratedFiles::fallback(GeneratedFiles::BLOCKS_MANIFEST);
+    }
+
+    if (!is_array($cached) || ($cached['build'] ?? null) !== $build) {
+      $manifest = $this->readManifest();
+      $pages = $manifest['pages'] ?? [];
+      $cached = ['build' => $build, 'manifest' => $manifest, 'blocks' => $this->indexBlockAssets(is_array($pages) ? $pages : [])];
+      GeneratedFiles::write(GeneratedFiles::BLOCKS_MANIFEST, "<?php\n\n// Generated by Fern from the build manifest of the blocks. DO NOT MODIFY.\n\nreturn " . self::export($cached) . ";\n", $cached);
+    }
+
+    /** @var array{manifest: array<string, mixed>, blocks: array<string, array{css: array<string>, js: array<string>}>} $cached */
+    $this->manifest = $cached['manifest'];
+    $this->blockAssets = $cached['blocks'];
+  }
+
+  /**
+   * Read and decode the manifest file.
+   *
+   * @return array<string, mixed>
+   */
+  private function readManifest(): array {
     $manifestContent = file_get_contents($this->manifestPath);
 
     if ($manifestContent === false) {
@@ -553,27 +555,55 @@ final class Blocks extends Singleton {
     }
 
     $decoded = JSON::decode($manifestContent, true);
-    $manifest = is_array($decoded) ? $decoded : null;
-    /** @var array<string, mixed>|null $manifest */
-    $this->manifest = $manifest;
+    /** @var array<string, mixed> $manifest */
+    $manifest = is_array($decoded) ? $decoded : [];
 
-    // Cache for 12 hours.
-    set_transient($this->cacheKey, $this->manifest, 12 * HOUR_IN_SECONDS);
+    return $manifest;
   }
 
   /**
-   * Extracts external assets of the given type and add them to the list, leaving out the shared ones.
-   *
-   * @param array<int, array<string,string>> $items
+   * The PHP code of a value decoded from JSON (an array, a string, a number, a boolean or null).
    */
-  protected function extractAssets(array $items, string $type): void {
-    $shared = $this->sharedAssets($type);
+  private static function export(mixed $value): string {
+    if (is_array($value)) {
+      $items = [];
 
-    foreach ($this->externalAssets($items, $type) as $url) {
-      if (!in_array($url, $shared, true)) {
-        $this->addAssets($type, $url);
+      foreach ($value as $key => $item) {
+        $items[] = self::export($key) . ' => ' . self::export($item);
       }
+
+      return '[' . implode(', ', $items) . ']';
     }
+
+    return is_string($value) ? "'" . addcslashes($value, "'\\") . "'" : (string) json_encode($value, JSON_PRESERVE_ZERO_FRACTION);
+  }
+
+  /**
+   * The external assets of each block page of the manifest, keyed by lower-case path, leaving out the shared ones.
+   *
+   * @param array<mixed> $pages The pages of the manifest
+   *
+   * @return array<string, array{css: array<string>, js: array<string>}>
+   */
+  private function indexBlockAssets(array $pages): array {
+    $sharedCss = $this->sharedAssets($pages, 'css');
+    $sharedJs = $this->sharedAssets($pages, 'js');
+    $blocks = [];
+
+    foreach (array_change_key_case($pages, CASE_LOWER) as $path => $page) {
+      if (!is_array($page) || !str_starts_with((string) $path, '/blocks/')) {
+        continue;
+      }
+
+      $styles = $page['styles'] ?? [];
+      $scripts = $page['scripts'] ?? [];
+      $blocks[(string) $path] = [
+        'css' => array_values(array_diff($this->externalAssets(is_array($styles) ? $styles : [], 'css'), $sharedCss)),
+        'js' => array_values(array_diff($this->externalAssets(is_array($scripts) ? $scripts : [], 'js'), $sharedJs)),
+      ];
+    }
+
+    return $blocks;
   }
 
   /**
@@ -600,13 +630,14 @@ final class Blocks extends Singleton {
    * The external assets of the given type that every block page of the manifest loads (the shared bundle). None
    * while fewer than two block pages load such assets, since nothing tells them apart then.
    *
+   * @param array<mixed> $pages The pages of the manifest
+   *
    * @return array<string>
    */
-  private function sharedAssets(string $type): array {
-    $pages = $this->getManifest()['pages'] ?? [];
+  private function sharedAssets(array $pages, string $type): array {
     $lists = [];
 
-    foreach (is_array($pages) ? $pages : [] as $path => $page) {
+    foreach ($pages as $path => $page) {
       if (!is_array($page) || !str_starts_with((string) $path, '/blocks/')) {
         continue;
       }

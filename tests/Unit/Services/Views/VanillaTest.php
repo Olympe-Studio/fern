@@ -38,7 +38,7 @@ afterEach(function (): void {
       }
 
       $path = $dir . '/' . $entry;
-      is_dir($path) ? $remove($path) : unlink($path);
+      is_dir($path) && !is_link($path) ? $remove($path) : unlink($path);
     }
 
     rmdir($dir);
@@ -124,6 +124,33 @@ describe('render', function (): void {
     expect(fn (): string => $engine->render('missing'))
         ->toThrow(InvalidArgumentException::class, 'Template not found.');
   });
+
+  it('renders a template from a subfolder, through a symlinked templates folder', function (): void {
+    mkdir($this->templatesDir . '/partials');
+    ($this->writeTemplate)($this->templatesDir . '/partials', 'card', '<?php echo "card"; ?>');
+    symlink($this->templatesDir, $this->root . '/linked');
+
+    $engine = new Vanilla(['path' => $this->root . '/linked', 'blocks_path' => $this->blocksDir]);
+
+    expect($engine->render('partials/card'))->toBe('card');
+  });
+
+  it('refuses a template outside the templates folder without including it', function (string $template): void {
+    ($this->writeTemplate)($this->root, 'outside', '<?php echo "outside"; ?>');
+    symlink($this->root . '/outside.php', $this->templatesDir . '/escape.php');
+
+    $engine = ($this->makeEngine)();
+    $level = ob_get_level();
+
+    expect(fn (): string => $engine->render($template))
+        ->toThrow(InvalidArgumentException::class, 'Invalid template name.')
+        ->and(ob_get_level())->toBe($level);
+  })->with([
+    'parent folder' => '../outside',
+    'parent folder with the extension' => '../outside.php',
+    'absolute path' => '/outside',
+    'symlink resolved outside' => 'escape',
+  ]);
 });
 
 describe('renderBlock', function (): void {
@@ -149,4 +176,16 @@ describe('renderBlock', function (): void {
     expect(fn (): string => $engine->renderBlock('nope'))
         ->toThrow(InvalidArgumentException::class, 'Template not found.');
   });
+
+  it('refuses a block outside the blocks folder, even one in the templates folder', function (string $block): void {
+    ($this->writeTemplate)($this->templatesDir, 'home', '<?php echo "home"; ?>');
+
+    $engine = ($this->makeEngine)();
+
+    expect(fn (): string => $engine->renderBlock($block))
+        ->toThrow(InvalidArgumentException::class, 'Invalid template name.');
+  })->with([
+    'parent folder' => '../templates/home',
+    'absolute path' => '/home',
+  ]);
 });

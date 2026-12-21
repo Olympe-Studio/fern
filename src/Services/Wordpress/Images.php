@@ -26,7 +26,7 @@ use InvalidArgumentException;
  *     remove_default_image_sizes: bool,
  *     disable_responsive_images: bool,
  *     prevent_image_resizes_on_upload: bool,
- *     jpeg_quality: int,
+ *     jpeg_quality?: int,
  *     custom_sizes: array<string, ImageSize>
  * }
  * @phpstan-type ImagesConfig array{
@@ -35,8 +35,8 @@ use InvalidArgumentException;
  * }
  */
 class Images {
-  /** @var int The default JPEG quality */
-  protected const DEFAULT_JPEG_QUALITY = 100;
+  /** @var int The JPEG quality of WordPress */
+  protected const DEFAULT_JPEG_QUALITY = 82;
 
   /** @phpstan-var ImageSettings Default settings when not specified */
   protected const DEFAULT_SETTINGS = [
@@ -46,7 +46,6 @@ class Images {
     'remove_default_image_sizes' => false,
     'disable_responsive_images' => false,
     'prevent_image_resizes_on_upload' => false,
-    'jpeg_quality' => self::DEFAULT_JPEG_QUALITY,
     'custom_sizes' => [],
   ];
 
@@ -123,10 +122,12 @@ class Images {
   /**
    * Set JPEG quality
    *
-   * @return int The JPEG quality setting from the configuration, or 100 if not set
+   * @param mixed $quality The quality WordPress chose (82 unless a filter changed it)
+   *
+   * @return int The `jpeg_quality` setting, or the quality WordPress chose when it is not set
    */
-  public function setJpegQuality(): int {
-    return Types::getSafeInt($this->config['settings']['jpeg_quality'] ?? self::DEFAULT_JPEG_QUALITY);
+  public function setJpegQuality(mixed $quality = self::DEFAULT_JPEG_QUALITY): int {
+    return Types::getSafeInt($this->config['settings']['jpeg_quality'] ?? $quality);
   }
 
   /**
@@ -211,7 +212,7 @@ class Images {
   protected function init(): void {
     $settings = $this->config;
 
-    // Always set JPEG quality
+    // Always hooked: forces the jpeg_quality setting, if any
     Filters::on('jpeg_quality', [$this, 'setJpegQuality']);
 
     if (Types::getSafeBool($settings['disabled'])) {

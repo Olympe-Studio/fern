@@ -11,9 +11,11 @@ use Fern\Core\Services\Gutenberg\Gutenberg;
 use Fern\Core\Services\I18N\I18N;
 use Fern\Core\Services\Mailer\Mailer;
 use Fern\Core\Services\Router\Router;
+use Fern\Core\Services\Views\Views;
 use Fern\Core\Services\Wordpress\Images;
 use Fern\Core\Services\Wordpress\Wordpress;
 use Fern\Core\Utils\Autoloader;
+use Fern\Core\Utils\Cache;
 use Fern\Core\Utils\Types;
 use Fern\Core\Wordpress\Events;
 
@@ -21,7 +23,7 @@ use Fern\Core\Wordpress\Events;
  * @phpstan-type ConfigValue array<string, mixed>|mixed
  */
 class Fern extends Singleton {
-  const VERSION = '2.0.6';
+  const VERSION = '3.0.0';
 
   /**
    * @var bool|null Cache for development environment status
@@ -36,7 +38,9 @@ class Fern extends Singleton {
   }
 
   /**
-   * Checks if the current environment is development
+   * Whether the router, on `template_include`, left the current request to WordPress and its template (a request
+   * whose main query found nothing, a sitemap, XML-RPC...) instead of answering it with a controller. False before the
+   * router ran, and for the requests that never reach `template_include` (REST, admin-ajax).
    */
   public static function passed(): bool {
     return Router::passed();
@@ -125,7 +129,10 @@ class Fern extends Singleton {
    */
   private static function boot(): void {
     I18N::boot();
+    // Before the theme's files, so its `the_content` callbacks of priority 9 run after Fern's.
+    Views::boot();
     Autoloader::load();
+    Cache::boot();
 
     if (defined('WP_CLI') && constant('WP_CLI')) {
       FernCLI::boot();

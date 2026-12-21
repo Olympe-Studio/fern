@@ -39,12 +39,17 @@ class Mailer extends Singleton {
   }
 
   /**
-   * Validate the mailer configuration
+   * Validate the mailer configuration. The credentials are optional with `'encryption' => 'none'` (a local SMTP like
+   * Mailpit).
    *
    * @throws FernMailerException
    */
   public function validateConfig(): bool {
-    $requiredKeys = ['from_name', 'from_address', 'host', 'port', 'username', 'password'];
+    $requiredKeys = ['from_name', 'from_address', 'host', 'port'];
+
+    if (($this->config['encryption'] ?? null) !== 'none') {
+      $requiredKeys = [...$requiredKeys, 'username', 'password'];
+    }
 
     foreach ($requiredKeys as $key) {
       $value = $this->config[$key] ?? null;
@@ -66,7 +71,8 @@ class Mailer extends Singleton {
   }
 
   /**
-   * Boot the mailer
+   * Boot the mailer. Without `encryption`, PHPMailer switches to TLS when the server offers STARTTLS; `tls` or `ssl`
+   * force it, `none` sends in clear.
    *
    * @throws FernMailerException
    */
@@ -82,11 +88,12 @@ class Mailer extends Singleton {
     $instance->validateConfig();
 
     Events::on('phpmailer_init', function (PHPMailer $mailer) use ($config) {
+      $encryption = Types::getSafeString($config['encryption'] ?? '');
       $mailer->isSMTP();
-      $mailer->SMTPAutoTLS = false;
+      $mailer->SMTPAutoTLS = $encryption !== 'none';
       $mailer->SMTPAuth = Types::getSafeString($config['username'] ?? '') !== '' && Types::getSafeString($config['password'] ?? '') !== '';
       $mailer->SMTPDebug = Fern::isDev() ? SMTP::DEBUG_SERVER : SMTP::DEBUG_OFF;
-      $mailer->SMTPSecure = Types::getSafeString($config['encryption'] ?? '');
+      $mailer->SMTPSecure = $encryption === 'none' ? '' : $encryption;
       $mailer->Debugoutput = 'error_log';
       $mailer->Host = Types::getSafeString($config['host'] ?? '');
       $mailer->Port = Types::getSafeInt($config['port'] ?? 0);

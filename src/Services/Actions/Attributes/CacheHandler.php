@@ -10,7 +10,7 @@ use Fern\Core\Services\Controller\AttributesHandler;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Utils\Cache;
-use Fern\Core\Utils\Types;
+use JsonException;
 use ReflectionAttribute;
 use ReflectionMethod;
 
@@ -63,36 +63,87 @@ class CacheHandler implements AttributesHandler {
 
     $settings = $attribute->newInstance();
     $cacheKey = $this->generateCacheKey($settings, $controller, $action);
-    $cached = Fern::isDev() ? null : Cache::get($cacheKey);
 
-    if (is_array($cached) && is_int($cached['status'] ?? null)) {
-      /** @var array<string, mixed> $cached */
+    if ($cacheKey === null) {
+      return $method->invoke($controller, $request, $action);
+    }
+
+    $cached = Fern::isDev() ? null : Cache::get($cacheKey);
+    $cached = is_array($cached) ? $this->storable($cached) : null;
+
+    if ($cached !== null) {
       return Reply::fromArray($cached);
     }
 
     $reply = $method->invoke($controller, $request, $action);
 
-    if ($reply instanceof Reply) {
-      Cache::set($cacheKey, $reply->toArray(), true, $settings->ttl);
+    $stored = $reply instanceof Reply ? $this->storable($reply->toArray()) : null;
+
+    if ($stored !== null) {
+      Cache::set($cacheKey, $stored, true, $settings->ttl);
     }
 
     return $reply;
   }
 
   /**
-   * Generate a cache key, per user unless the attribute lists the action args the reply varies by.
+   * The form of a reply the cache may keep and replay: a 2xx reply, without its Set-Cookie header.
+   *
+   * Applied when replaying too, so an entry written by an earlier version is held to the same rule.
+   *
+   * @param array<mixed> $reply A reply array, from Reply::toArray() or from the cache
+   *
+   * @return array<string, mixed>|null The array to keep or replay, or null when the reply must be neither
+   */
+  private function storable(array $reply): ?array {
+    $status = $reply['status'] ?? null;
+
+    if (!is_int($status) || $status < 200 || $status > 299) {
+      return null;
+    }
+
+    $headers = is_array($reply['headers'] ?? null) ? $reply['headers'] : [];
+    $reply['headers'] = array_filter(
+        $headers,
+        static fn (int|string $name): bool => strcasecmp(trim((string) $name), 'Set-Cookie') !== 0,
+        ARRAY_FILTER_USE_KEY,
+    );
+
+    /** @var array<string, mixed> $reply */
+    return $reply;
+  }
+
+  /**
+   * Generate a cache key, per logged-in user unless the attribute lists the action args the reply varies by.
+   *
+   * The varyBy args are keyed by the hash of their JSON, so two different sets of values never share a key.
+   * Without varyBy, a guest gets no key unless the attribute shares one reply between guests.
    *
    * @param CacheReply $settings   The cache settings
    * @param object     $controller The controller instance
    * @param Action     $action     The current action
+   *
+   * @return string|null The key, or null when this call must not be cached (a guest without varyBy nor sharedByGuests, an arg that JSON cannot encode)
    */
-  private function generateCacheKey(CacheReply $settings, object $controller, Action $action): string {
+  private function generateCacheKey(CacheReply $settings, object $controller, Action $action): ?string {
     $cacheKey = self::CACHE_PREFIX . ($settings->key ?? $controller::class . ':' . $action->getName());
 
-    foreach ($settings->varyBy as $param) {
-      $cacheKey .= ':' . Types::getSafeString($action->get($param));
+    if ($settings->varyBy === []) {
+      $userId = get_current_user_id();
+
+      return $userId === 0 && !$settings->sharedByGuests ? null : $cacheKey . ':user:' . $userId;
     }
 
-    return $settings->varyBy === [] ? $cacheKey . ':user:' . get_current_user_id() : $cacheKey;
+    $values = [];
+
+    foreach ($settings->varyBy as $param) {
+      $values[$param] = $action->get($param);
+    }
+
+    try {
+      return $cacheKey . ':' . hash('sha256', json_encode($values, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR));
+    } catch (JsonException) {
+      return null;
+    }
   }
 }

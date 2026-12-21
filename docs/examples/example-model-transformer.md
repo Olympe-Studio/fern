@@ -1,20 +1,26 @@
 # Example: Model Transformer
 
-This example demonstrates creating a Model class for data transformation, following the single responsibility principle.
+This example demonstrates splitting the work on posts in two classes, following the single responsibility principle: a Fern model that queries them, and a transformer that turns each `WP_Post` into the plain array a view reads.
 
 ## Use Case
 
-You need to transform WordPress posts into a consistent, typed data structure for frontend consumption.
+You need to transform WordPress posts into a consistent, typed data structure for frontend consumption. The arrays hold only strings, numbers, booleans and nested arrays: the Remote engine can send them to the render server as JSON, and the cache can store them.
 
 ## File Structure
 
 ```
 src/App/Models/Post.php
-src/App/Models/Author.php
+src/App/Transformers/PostTransformer.php
+src/App/Transformers/AuthorTransformer.php
+src/App/Transformers/CachedPostTransformer.php  (optional, see "Cached Transformations")
+src/App/_cache.php                              (optional, see "Cached Transformations")
 src/App/Controllers/BlogController.php
+src/App/Controllers/SinglePostController.php
 ```
 
 ## Post Model
+
+The model queries posts: Fern's finders (`latest()`, `findByIds()`, `search()`...) and the custom ones of the site. Each finder returns `WP_Post` objects and is bounded: it never loads every post unless the call asks for it (`'posts_per_page' => -1`); without a limit of its own, it stops at `DEFAULT_LIMIT` (100).
 
 ```php
 <?php
@@ -23,39 +29,107 @@ declare(strict_types=1);
 
 namespace App\Models;
 
-use Timber\Post as TimberPost;
+use App\Transformers\PostTransformer;
+use Fern\Core\Models\PostTypeModel;
+use WP_Post;
 
-class Post {
+class Post extends PostTypeModel {
+    public static function getPostType(): string {
+        return 'post';
+    }
+
     /**
-     * Transform multiple Timber posts to arrays
+     * Get the latest posts that share a category with a post
      *
-     * @param array<TimberPost> $posts Timber posts
+     * @param WP_Post $post  The current post
+     * @param int     $limit Number of posts to return
+     *
+     * @return array<int|WP_Post> Related posts
+     */
+    public static function related(WP_Post $post, int $limit = 3): array {
+        $categoryIds = wp_get_post_categories($post->ID);
+
+        if (!is_array($categoryIds) || $categoryIds === []) {
+            return [];
+        }
+
+        return self::latest($limit, [
+            'category__in' => $categoryIds,
+            'post__not_in' => [$post->ID],
+            'prime' => PostTransformer::PRIMES,
+        ]);
+    }
+}
+```
+
+## Post Transformer
+
+The transformer reads posts and never queries them. `PRIMES` names what it reads for each post: pass it as `prime` to the query that loads them, and the images, terms and authors of the whole list load in a few queries instead of a few per post.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+namespace App\Transformers;
+
+use WP_Post;
+use WP_Term;
+
+class PostTransformer {
+    /** What transform() and summary() read: the `prime` of the queries that load the posts */
+    public const PRIMES = ['thumbnails', 'terms', 'authors'];
+
+    /**
+     * Transform posts to list items
+     *
+     * @param array<int|WP_Post> $posts What a finder or a query returns
      *
      * @return array<int, array<string, mixed>> Transformed posts
      */
     public static function toArray(array $posts): array {
-        return array_map(fn(TimberPost $post) => self::transform($post), $posts);
+        $items = [];
+
+        foreach ($posts as $post) {
+            if ($post instanceof WP_Post) {
+                $items[] = self::summary($post);
+            }
+        }
+
+        return $items;
     }
 
     /**
-     * Transform a single Timber post to array
+     * Transform a post to a list item: no content, no author
      *
-     * @param TimberPost $post Timber post
+     * @param WP_Post $post The post
      *
      * @return array<string, mixed> Transformed post data
      */
-    public static function transform(TimberPost $post): array {
+    public static function summary(WP_Post $post): array {
         return [
             'id' => $post->ID,
-            'title' => $post->title(),
-            'excerpt' => $post->preview(40),
-            'content' => $post->content(),
-            'url' => $post->link(),
+            'title' => get_the_title($post),
+            'excerpt' => wp_trim_words(get_the_excerpt($post), 40),
+            'url' => (string) get_permalink($post),
             'date' => self::formatDate($post),
-            'author' => Author::transform($post->author()),
             'thumbnail' => self::getThumbnail($post),
-            'categories' => self::getCategories($post),
-            'tags' => self::getTags($post),
+            'categories' => self::getTerms($post, 'category'),
+        ];
+    }
+
+    /**
+     * Transform a post to everything its page shows
+     *
+     * @param WP_Post $post The post
+     *
+     * @return array<string, mixed> Transformed post data
+     */
+    public static function transform(WP_Post $post): array {
+        return self::summary($post) + [
+            'content' => (string) apply_filters('the_content', $post->post_content),
+            'author' => AuthorTransformer::transform((int) $post->post_author),
+            'tags' => self::getTerms($post, 'post_tag'),
             'readingTime' => self::calculateReadingTime($post),
         ];
     }
@@ -63,92 +137,91 @@ class Post {
     /**
      * Get formatted post date
      *
-     * @param TimberPost $post Timber post
+     * @param WP_Post $post The post
      *
-     * @return array<string, string> Date information
+     * @return array<string, int|string> Date information
      */
-    private static function formatDate(TimberPost $post): array {
+    private static function formatDate(WP_Post $post): array {
         return [
-            'published' => $post->date('F j, Y'),
-            'iso' => $post->date('c'),
-            'timestamp' => $post->timestamp(),
+            'published' => (string) get_the_date('F j, Y', $post),
+            'iso' => (string) get_the_date('c', $post),
+            'timestamp' => (int) get_post_timestamp($post),
         ];
     }
 
     /**
      * Get post thumbnail data
      *
-     * @param TimberPost $post Timber post
+     * @param WP_Post $post The post
      *
-     * @return array<string, string>|null Thumbnail data
+     * @return array<string, int|string>|null Thumbnail data
      */
-    private static function getThumbnail(TimberPost $post): ?array {
-        $thumbnail = $post->thumbnail();
+    private static function getThumbnail(WP_Post $post): ?array {
+        $imageId = get_post_thumbnail_id($post);
 
-        if (!$thumbnail) {
+        if (!$imageId) {
+            return null;
+        }
+
+        $image = wp_get_attachment_image_src($imageId, 'large');
+
+        if ($image === false) {
             return null;
         }
 
         return [
-            'url' => $thumbnail->src(),
-            'alt' => $thumbnail->alt(),
-            'width' => $thumbnail->width(),
-            'height' => $thumbnail->height(),
+            'url' => $image[0],
+            'alt' => (string) get_post_meta($imageId, '_wp_attachment_image_alt', true),
+            'width' => $image[1],
+            'height' => $image[2],
         ];
     }
 
     /**
-     * Get post categories
+     * Get the terms of a post in a taxonomy
      *
-     * @param TimberPost $post Timber post
+     * @param WP_Post $post     The post
+     * @param string  $taxonomy The taxonomy
      *
-     * @return array<int, array<string, mixed>> Categories
+     * @return array<int, array<string, int|string>> Terms
      */
-    private static function getCategories(TimberPost $post): array {
-        $terms = $post->terms('category');
+    private static function getTerms(WP_Post $post, string $taxonomy): array {
+        $terms = get_the_terms($post, $taxonomy);
 
-        if (empty($terms)) {
+        if (!is_array($terms)) {
             return [];
         }
 
-        return array_map(fn($term) => [
-            'id' => $term->id,
+        return array_map(fn (WP_Term $term): array => [
+            'id' => $term->term_id,
             'name' => $term->name,
             'slug' => $term->slug,
-            'url' => $term->link(),
+            'url' => self::termLink($term),
         ], $terms);
     }
 
     /**
-     * Get post tags
+     * Get the URL of a term
      *
-     * @param TimberPost $post Timber post
+     * @param WP_Term $term The term
      *
-     * @return array<int, array<string, string>> Tags
+     * @return string The URL, empty when WordPress gives an error
      */
-    private static function getTags(TimberPost $post): array {
-        $terms = $post->terms('post_tag');
+    private static function termLink(WP_Term $term): string {
+        $link = get_term_link($term);
 
-        if (empty($terms)) {
-            return [];
-        }
-
-        return array_map(fn($term) => [
-            'name' => $term->name,
-            'slug' => $term->slug,
-            'url' => $term->link(),
-        ], $terms);
+        return is_string($link) ? $link : '';
     }
 
     /**
      * Calculate estimated reading time
      *
-     * @param TimberPost $post Timber post
+     * @param WP_Post $post The post
      *
      * @return int Reading time in minutes
      */
-    private static function calculateReadingTime(TimberPost $post): int {
-        $wordCount = str_word_count(strip_tags($post->content()));
+    private static function calculateReadingTime(WP_Post $post): int {
+        $wordCount = str_word_count(wp_strip_all_tags($post->post_content));
         $wordsPerMinute = 200;
 
         return max(1, (int) ceil($wordCount / $wordsPerMinute));
@@ -156,36 +229,39 @@ class Post {
 }
 ```
 
-## Author Model
+The term links lead to category and tag archives: Fern answers them 404 unless `core.routes.enable` lists `category_archive` and `tag_archive`. Leave the `url` out, or turn those routes on.
+
+## Author Transformer
 
 ```php
 <?php
 
 declare(strict_types=1);
 
-namespace App\Models;
+namespace App\Transformers;
 
-use Timber\User;
+use WP_User;
 
-class Author {
+class AuthorTransformer {
     /**
-     * Transform Timber user to author array
+     * Transform a user to author data
      *
-     * @param User|null $user Timber user
+     * @param int $userId The user ID (`post_author` of a post)
      *
-     * @return array<string, mixed>|null Author data
+     * @return array<string, mixed>|null Author data, null when the user does not exist
      */
-    public static function transform(?User $user): ?array {
-        if (!$user) {
+    public static function transform(int $userId): ?array {
+        $user = get_userdata($userId);
+
+        if (!$user instanceof WP_User) {
             return null;
         }
 
         return [
             'id' => $user->ID,
-            'name' => $user->name(),
-            'url' => $user->link(),
+            'name' => $user->display_name,
             'avatar' => self::getAvatar($user),
-            'bio' => get_user_meta($user->ID, 'description', true),
+            'bio' => (string) get_user_meta($user->ID, 'description', true),
             'socialLinks' => self::getSocialLinks($user),
         ];
     }
@@ -193,15 +269,13 @@ class Author {
     /**
      * Get author avatar data
      *
-     * @param User $user Timber user
+     * @param WP_User $user The user
      *
-     * @return array<string, mixed> Avatar data
+     * @return array<string, int|string> Avatar data
      */
-    private static function getAvatar(User $user): array {
-        $avatarUrl = get_avatar_url($user->ID, ['size' => 96]);
-
+    private static function getAvatar(WP_User $user): array {
         return [
-            'url' => $avatarUrl ?: '',
+            'url' => (string) get_avatar_url($user->ID, ['size' => 96]),
             'size' => 96,
         ];
     }
@@ -209,21 +283,25 @@ class Author {
     /**
      * Get author social links
      *
-     * @param User $user Timber user
+     * @param WP_User $user The user
      *
      * @return array<string, string> Social media links
      */
-    private static function getSocialLinks(User $user): array {
+    private static function getSocialLinks(WP_User $user): array {
         return [
-            'twitter' => get_user_meta($user->ID, 'twitter', true) ?: '',
-            'linkedin' => get_user_meta($user->ID, 'linkedin', true) ?: '',
-            'github' => get_user_meta($user->ID, 'github', true) ?: '',
+            'twitter' => (string) get_user_meta($user->ID, 'twitter', true),
+            'linkedin' => (string) get_user_meta($user->ID, 'linkedin', true),
+            'github' => (string) get_user_meta($user->ID, 'github', true),
         ];
     }
 }
 ```
 
+The author has no `url`: author archives answer 404 unless `core.routes.enable` lists `author_archive`.
+
 ## Usage in Controller
+
+The blog is the posts page of *Settings › Reading*: Fern resolves it by that page's ID, here 7.
 
 ```php
 <?php
@@ -233,34 +311,29 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Models\Post;
-use App\Services\Controllers\ViewController;
+use App\Transformers\PostTransformer;
+use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
-use Timber\Timber;
 
-class BlogController extends ViewController implements Controller {
-    public static string $handle = 'archive_post';
+class BlogController extends Singleton implements Controller {
+    public static string $handle = '7'; // the ID of the posts page
 
     /**
-     * Handle the blog archive page request
+     * Handle the blog page request
      *
      * @param Request $request The HTTP request
      *
      * @return Reply The HTTP reply with rendered view
      */
     public function handle(Request $request): Reply {
-        $posts = Timber::get_posts([
-            'post_type' => 'post',
-            'posts_per_page' => 10,
-        ]);
-
-        $postsArray = $posts ? $posts->to_array() : [];
+        $posts = Post::latest(10, ['prime' => PostTransformer::PRIMES]);
 
         return new Reply(200, Views::render('BlogArchive', [
             'title' => 'Blog',
-            'posts' => Post::toArray($postsArray),
+            'posts' => PostTransformer::toArray($posts),
         ]));
     }
 }
@@ -276,14 +349,15 @@ declare(strict_types=1);
 namespace App\Controllers;
 
 use App\Models\Post;
-use App\Services\Controllers\ViewController;
+use App\Transformers\PostTransformer;
+use Fern\Core\Factory\Singleton;
 use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
-use Timber\Timber;
+use WP_Post;
 
-class SinglePostController extends ViewController implements Controller {
+class SinglePostController extends Singleton implements Controller {
     public static string $handle = 'post';
 
     /**
@@ -294,44 +368,16 @@ class SinglePostController extends ViewController implements Controller {
      * @return Reply The HTTP reply with rendered view
      */
     public function handle(Request $request): Reply {
-        $post = Timber::get_post();
+        $post = get_post($request->getId());
 
-        if (!$post) {
-            return new Reply(404, 'Post not found');
+        if (!$post instanceof WP_Post) {
+            return new Reply(404, 'Post not found', 'text/plain');
         }
 
         return new Reply(200, Views::render('SinglePost', [
-            'post' => Post::transform($post),
-            'relatedPosts' => $this->getRelatedPosts($post),
+            'post' => PostTransformer::transform($post),
+            'relatedPosts' => PostTransformer::toArray(Post::related($post)),
         ]));
-    }
-
-    /**
-     * Get related posts based on categories
-     *
-     * @param \Timber\Post $post Current post
-     *
-     * @return array<int, array<string, mixed>> Related posts
-     */
-    private function getRelatedPosts(\Timber\Post $post): array {
-        $categories = $post->terms('category');
-
-        if (empty($categories)) {
-            return [];
-        }
-
-        $categoryIds = array_map(fn($cat) => $cat->id, $categories);
-
-        $relatedPosts = Timber::get_posts([
-            'post_type' => 'post',
-            'posts_per_page' => 3,
-            'post__not_in' => [$post->ID],
-            'category__in' => $categoryIds,
-        ]);
-
-        $postsArray = $relatedPosts ? $relatedPosts->to_array() : [];
-
-        return Post::toArray($postsArray);
     }
 }
 ```
@@ -356,9 +402,9 @@ interface Props {
     author: {
       id: number;
       name: string;
-      url: string;
       avatar: { url: string; size: number };
       bio: string;
+      socialLinks: { twitter: string; linkedin: string; github: string };
     } | null;
     thumbnail: {
       url: string;
@@ -367,10 +413,10 @@ interface Props {
       height: number;
     } | null;
     categories: Array<{ id: number; name: string; slug: string; url: string }>;
-    tags: Array<{ name: string; slug: string; url: string }>;
+    tags: Array<{ id: number; name: string; slug: string; url: string }>;
     readingTime: number;
   };
-  relatedPosts: Array<any>;
+  relatedPosts: Array<{ id: number; title: string; excerpt: string; url: string }>;
 }
 
 const { post, relatedPosts } = Astro.props;
@@ -393,7 +439,7 @@ const { post, relatedPosts } = Astro.props;
         {post.author && (
           <div class="author-info">
             <img src={post.author.avatar.url} alt={post.author.name} />
-            <a href={post.author.url}>{post.author.name}</a>
+            <span>{post.author.name}</span>
           </div>
         )}
 
@@ -445,42 +491,98 @@ const { post, relatedPosts } = Astro.props;
 
 ## Advanced: Cached Transformations
 
-For expensive transformations, add caching:
+`transform()` runs the `the_content` filters (blocks, shortcodes, embeds) on every request. To keep its result across requests, cache it in Fern's persistent cache, keyed by the post, and delete the entry when the post is saved:
 
 ```php
+<?php
+
+declare(strict_types=1);
+
+namespace App\Transformers;
+
 use Fern\Core\Utils\Cache;
+use WP_Post;
 
-class Post {
-    public static function transform(TimberPost $post): array {
-        $cacheKey = "post_transform_{$post->ID}";
+class CachedPostTransformer {
+    /**
+     * The transformed post, kept for an hour across requests
+     *
+     * @param WP_Post $post The post
+     *
+     * @return array<string, mixed> Transformed post data
+     */
+    public static function transform(WP_Post $post): array {
+        $key = self::key($post->ID);
+        $cached = Cache::get($key);
 
-        return Cache::get($cacheKey, function() use ($post) {
-            return [
-                'id' => $post->ID,
-                // ... rest of transformation
-            ];
-        }, 3600); // Cache for 1 hour
+        if (is_array($cached)) {
+            return $cached;
+        }
+
+        $data = PostTransformer::transform($post);
+        Cache::set($key, $data, true, HOUR_IN_SECONDS);
+
+        return $data;
+    }
+
+    /**
+     * The cache key of a post
+     *
+     * @param int $postId The post ID
+     */
+    public static function key(int $postId): string {
+        return "post_transform_{$postId}";
     }
 }
 ```
 
+```php
+// src/App/_cache.php: underscore files of App/ are included on every request
+use App\Transformers\CachedPostTransformer;
+use Fern\Core\Utils\Cache;
+use Fern\Core\Wordpress\Events;
+
+Events::on('save_post', function (int $postId): void {
+    Cache::delete(CachedPostTransformer::key($postId));
+}, 10, 1);
+```
+
+`SinglePostController` then calls `CachedPostTransformer::transform($post)` instead of `PostTransformer::transform($post)`.
+
+`Cache::get()` takes only the key and returns `null` on a miss; `Cache::set($key, $value, true, $seconds)` writes the entry to the persistent cache (the object cache when the site has a persistent one, otherwise a transient). `Cache::useMemo()` does the same in one call, keyed by where its callback is written and by its dependencies; it returns a function to call:
+
+```php
+use App\Transformers\PostTransformer;
+use Fern\Core\Utils\Cache;
+
+$data = Cache::useMemo(
+    fn (): array => PostTransformer::transform($post),
+    [$post->ID, $post->post_modified_gmt], // a new entry when the post changes
+    HOUR_IN_SECONDS,
+    true,
+)();
+```
+
+The cached array also holds the author and the terms: a change to them shows when the entry expires, or when the post is saved again.
+
 ## Best Practices
 
-1. **Static Methods**: Models use static methods for transformation
-2. **Type Hints**: Always specify input/output types
-3. **Null Safety**: Handle null values gracefully
-4. **Single Responsibility**: Each method does one thing
-5. **Reusable**: Models can be used across multiple controllers
-6. **Consistent Structure**: All transformed data has the same shape
-7. **Frontend-Friendly**: Output structure matches frontend needs
-8. **Performance**: Consider caching for expensive operations
+1. **Queries in the Model**: Finders and custom queries live in the `PostTypeModel` subclass; the transformer only reads the posts it is given
+2. **Prime What You Read**: Pass the transformer's `PRIMES` as `prime` to the query that loads the posts
+3. **Type Hints**: Always specify input/output types
+4. **Null Safety**: Handle missing images, terms and authors
+5. **Single Responsibility**: Each method does one thing
+6. **Reusable**: Models and transformers can be used across multiple controllers
+7. **Consistent Structure**: All transformed data has the same shape
+8. **Frontend-Friendly**: Plain arrays, shaped for what the view shows
+9. **Performance**: Consider caching for expensive operations
 
 ## Key Points
 
-- Models are transformers, not active records
+- The model (`Post extends PostTypeModel`) queries; the transformer maps a `WP_Post` to an array
 - Static methods for pure transformations
-- Nested transformations (Author within Post)
-- Defensive programming (check for null, empty arrays)
-- Clear separation: Controller fetches, Model transforms, View renders
-- Type safety throughout the chain
+- Nested transformations (author within post)
+- Defensive programming (check for null, empty arrays, `WP_Error`)
+- Clear separation: Controller fetches through the model, transformer shapes, View renders
+- No WordPress object reaches the view: the data can be JSON-encoded and cached
 - Follows KISS and single responsibility principles

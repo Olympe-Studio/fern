@@ -12,9 +12,12 @@ You have an analytics dashboard that makes expensive database queries. Cache the
 src/App/Controllers/DashboardController.php
 resources/src/pages/Dashboard.astro
 resources/src/components/Analytics.tsx
+resources/src/components/UserAnalytics.tsx
 ```
 
 ## Controller Implementation
+
+The dashboard is a page of the site (ID 35) for its editors. `getStats` returns figures that are the same for everyone, so its cached reply is shared; `getUserStats` returns the figures of the user who calls it, so each user keeps their own.
 
 ```php
 <?php
@@ -23,7 +26,8 @@ declare(strict_types=1);
 
 namespace App\Controllers;
 
-use App\Services\Controllers\ViewController;
+use Fern\Core\Factory\Singleton;
+use Fern\Core\Services\Actions\Attributes\Action;
 use Fern\Core\Services\Actions\Attributes\CacheReply;
 use Fern\Core\Services\Actions\Attributes\Nonce;
 use Fern\Core\Services\Actions\Attributes\RequireCapabilities;
@@ -31,10 +35,13 @@ use Fern\Core\Services\Controller\Controller;
 use Fern\Core\Services\HTTP\Reply;
 use Fern\Core\Services\HTTP\Request;
 use Fern\Core\Services\Views\Views;
-use Timber\Timber;
+use WP_Post;
 
-class DashboardController extends ViewController implements Controller {
-    public static string $handle = 'dashboard';
+class DashboardController extends Singleton implements Controller {
+    public static string $handle = '35'; // the ID of the "Dashboard" page
+
+    /** @var array<string, int> The periods getStats accepts, in days */
+    private const PERIODS = ['7d' => 7, '30d' => 30, '90d' => 90];
 
     /**
      * Handle dashboard page
@@ -54,77 +61,76 @@ class DashboardController extends ViewController implements Controller {
     }
 
     /**
-     * Get overall statistics (cached for 1 hour)
+     * Get the site's statistics for a period (cached for 1 hour, one reply per period)
      *
      * @param Request $request The HTTP request
      *
      * @return Reply The HTTP reply with statistics
      */
+    #[Action]
     #[Nonce('get_stats')]
-    #[RequireCapabilities(['read'])]
-    #[CacheReply(ttl: 3600)]
+    #[RequireCapabilities(['edit_posts'])]
+    #[CacheReply(ttl: 3600, varyBy: ['period'])]
     public function getStats(Request $request): Reply {
-        $stats = $this->calculateStats();
+        $period = $request->getAction()->get('period');
+
+        if (!is_string($period) || !isset(self::PERIODS[$period])) {
+            return new Reply(400, [
+                'message' => 'Unknown period: use 7d, 30d or 90d',
+            ]);
+        }
 
         return new Reply(200, [
-            'success' => true,
-            'data' => $stats,
+            'data' => $this->calculateStats(self::PERIODS[$period]),
             'cached_at' => time(),
         ]);
     }
 
     /**
-     * Get user-specific statistics (cached for 30 minutes, varies by user)
+     * Get the statistics of the current user (cached for 30 minutes, one reply per user)
      *
      * @param Request $request The HTTP request
      *
      * @return Reply The HTTP reply with user statistics
      */
+    #[Action]
     #[Nonce('get_user_stats')]
     #[RequireCapabilities(['read'])]
-    #[CacheReply(ttl: 1800, varyBy: ['user_id'])]
+    #[CacheReply(ttl: 1800)]
     public function getUserStats(Request $request): Reply {
-        $action = $request->getAction();
-        $userId = absint($action->get('user_id', 0));
-
-        if ($userId === 0) {
-            return new Reply(400, [
-                'success' => false,
-                'message' => 'User ID is required',
-            ]);
-        }
-
-        $stats = $this->calculateUserStats($userId);
+        $userId = get_current_user_id();
 
         return new Reply(200, [
-            'success' => true,
-            'data' => $stats,
-            'user_id' => $userId,
+            'data' => $this->calculateUserStats($userId),
+            'cached_at' => time(),
         ]);
     }
 
     /**
-     * Calculate overall statistics (expensive operation)
+     * Calculate the site's statistics (expensive operation)
+     *
+     * @param int $days The length of the period
      *
      * @return array<string, mixed> Statistics data
      */
-    private function calculateStats(): array {
+    private function calculateStats(int $days): array {
         global $wpdb;
 
         $totalPosts = wp_count_posts('post');
         $totalPages = wp_count_posts('page');
         $totalUsers = count_users();
 
-        $recentPosts = $wpdb->get_var(
+        $recentPosts = $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM {$wpdb->posts}
-             WHERE post_status = 'publish'
-             AND post_date > DATE_SUB(NOW(), INTERVAL 30 DAY)"
-        );
+             WHERE post_type = 'post' AND post_status = 'publish'
+             AND post_date > DATE_SUB(NOW(), INTERVAL %d DAY)",
+            $days
+        ));
 
         return [
-            'total_posts' => $totalPosts->publish ?? 0,
-            'total_pages' => $totalPages->publish ?? 0,
-            'total_users' => $totalUsers['total_users'] ?? 0,
+            'total_posts' => (int) $totalPosts->publish,
+            'total_pages' => (int) $totalPages->publish,
+            'total_users' => $totalUsers['total_users'],
             'recent_posts' => (int) $recentPosts,
             'popular_posts' => $this->getPopularPosts(),
         ];
@@ -136,23 +142,19 @@ class DashboardController extends ViewController implements Controller {
      * @return array<int, array<string, mixed>> Popular posts
      */
     private function getPopularPosts(): array {
-        $posts = Timber::get_posts([
+        $posts = get_posts([
             'post_type' => 'post',
             'posts_per_page' => 5,
             'orderby' => 'comment_count',
             'order' => 'DESC',
         ]);
 
-        if (!$posts) {
-            return [];
-        }
-
-        return array_map(fn($post) => [
+        return array_map(fn (WP_Post $post): array => [
             'id' => $post->ID,
-            'title' => $post->title(),
-            'url' => $post->link(),
-            'comments' => $post->comment_count,
-        ], $posts->to_array());
+            'title' => get_the_title($post),
+            'url' => (string) get_permalink($post),
+            'comments' => (int) $post->comment_count,
+        ], $posts);
     }
 
     /**
@@ -172,13 +174,9 @@ class DashboardController extends ViewController implements Controller {
             $userId
         ));
 
-        $lastLogin = get_user_meta($userId, 'last_login', true);
-
         return [
-            'user_id' => $userId,
             'total_posts' => (int) $userPosts,
             'total_comments' => (int) $userComments,
-            'last_login' => $lastLogin ?: null,
             'recent_activity' => $this->getUserRecentActivity($userId),
         ];
     }
@@ -191,25 +189,23 @@ class DashboardController extends ViewController implements Controller {
      * @return array<int, array<string, mixed>> Recent activity
      */
     private function getUserRecentActivity(int $userId): array {
-        $posts = Timber::get_posts([
+        $posts = get_posts([
             'author' => $userId,
             'posts_per_page' => 5,
             'orderby' => 'date',
             'order' => 'DESC',
         ]);
 
-        if (!$posts) {
-            return [];
-        }
-
-        return array_map(fn($post) => [
-            'title' => $post->title(),
-            'date' => $post->date('F j, Y'),
-            'url' => $post->link(),
-        ], $posts->to_array());
+        return array_map(fn (WP_Post $post): array => [
+            'title' => get_the_title($post),
+            'date' => get_the_date('F j, Y', $post),
+            'url' => (string) get_permalink($post),
+        ], $posts);
     }
 }
 ```
+
+Fern checks `#[Nonce]` and `#[RequireCapabilities]` first, in the order they are written (403 at the first refusal); only then does `#[CacheReply]` replay the stored reply or run the action. A user without `edit_posts` never gets the shared reply of `getStats`.
 
 ## SolidJS Component
 
@@ -241,33 +237,32 @@ export default function Analytics(props: AnalyticsProps) {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [cachedAt, setCachedAt] = createSignal<number | null>(null);
+  const [period, setPeriod] = createSignal<'7d' | '30d' | '90d'>('30d');
 
   const loadStats = async () => {
     setLoading(true);
     setError(null);
 
-    const { data, error: actionError } = await callAction(
+    const reply = await callAction<{ data: Stats; cached_at: number }>(
       'getStats',
-      {},
+      { period: period() },
       props.statsNonce
     );
 
     setLoading(false);
 
-    if (actionError) {
+    if (reply.status === 'error') {
       setError('Failed to load statistics');
       return;
     }
 
-    if (data?.success) {
-      setStats(data.data);
-      setCachedAt(data.cached_at);
-    }
+    setStats(reply.data.data);
+    setCachedAt(reply.data.cached_at);
   };
 
   const refreshStats = async () => {
-    // Force refresh by calling action again
-    // Cache will serve stale data until TTL expires
+    // Calls the action again: until the TTL expires, the reply comes from the cache,
+    // with the same cached_at.
     await loadStats();
   };
 
@@ -287,6 +282,17 @@ export default function Analytics(props: AnalyticsProps) {
         <>
           <div class="stats-header">
             <h2>Analytics Overview</h2>
+            <select
+              value={period()}
+              onChange={(e) => {
+                setPeriod(e.currentTarget.value as '7d' | '30d' | '90d');
+                loadStats();
+              }}
+            >
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+              <option value="90d">Last 90 days</option>
+            </select>
             <button onClick={refreshStats} class="refresh-btn">
               Refresh
             </button>
@@ -314,7 +320,7 @@ export default function Analytics(props: AnalyticsProps) {
             </div>
 
             <div class="stat-card">
-              <h3>Posts (Last 30 Days)</h3>
+              <h3>Posts (Period)</h3>
               <p class="stat-value">{stats()!.recent_posts}</p>
             </div>
           </div>
@@ -343,32 +349,32 @@ export default function Analytics(props: AnalyticsProps) {
 
 ```tsx
 // resources/src/components/UserAnalytics.tsx
-import { createSignal, createEffect } from 'solid-js';
+import { createSignal, onMount } from 'solid-js';
 import { callAction } from '@ferndev/core';
 
 interface UserAnalyticsProps {
-  userId: number;
   nonce: string;
 }
 
+interface UserStats {
+  total_posts: number;
+  total_comments: number;
+}
+
 export default function UserAnalytics(props: UserAnalyticsProps) {
-  const [stats, setStats] = createSignal(null);
+  const [stats, setStats] = createSignal<UserStats | null>(null);
   const [loading, setLoading] = createSignal(false);
 
-  createEffect(async () => {
-    // Cache will vary by user_id parameter
+  onMount(async () => {
+    // No argument: the server reads the current user, and caches one reply per user.
     setLoading(true);
 
-    const { data } = await callAction(
-      'getUserStats',
-      { user_id: props.userId },
-      props.nonce
-    );
+    const reply = await callAction<{ data: UserStats }>('getUserStats', {}, props.nonce);
 
     setLoading(false);
 
-    if (data?.success) {
-      setStats(data.data);
+    if (reply.status === 'ok') {
+      setStats(reply.data.data);
     }
   });
 
@@ -389,39 +395,62 @@ export default function UserAnalytics(props: UserAnalyticsProps) {
 }
 ```
 
+Never take the user from the arguments (`{ user_id: 42 }`) with `varyBy: ['user_id']`: a reply cached with `varyBy` is shared by every visitor who sends the same values, and anyone could read anyone's statistics.
+
 ## Cache Configuration
 
-### Basic Cache (Fixed TTL)
+### One Reply per Logged-In User (no `varyBy`)
 
 ```php
-#[CacheReply(ttl: 3600)] // Cache for 1 hour
+#[Action]
+#[CacheReply(ttl: 3600)] // Cache for 1 hour, one reply per logged-in user; a guest's call is not cached
 public function myAction(Request $request): Reply {
     // ...
 }
 ```
 
-### Cache with Custom Key
+Without `varyBy`, each logged-in user has their own entry. A guest's call runs the action every time: Fern cannot tell guests apart, and a reply cached for one guest could carry what belongs to another (a cart, a currency, a language).
+
+### Cache Shared by Guests
 
 ```php
-#[CacheReply(ttl: 1800, key: 'my_custom_key')]
-public function myAction(Request $request): Reply {
-    // Cache stored with specific key
+// One reply for every guest (logged-in users keep one each).
+// Only when the reply is the same for every guest: no session, cookie, cart, currency or language in it.
+#[Action]
+#[CacheReply(ttl: 3600, sharedByGuests: true)]
+public function myPublicAction(Request $request): Reply {
+    // ...
 }
 ```
 
 ### Cache Varying by Parameters
 
 ```php
-// Cache varies by user_id and date parameters
-#[CacheReply(ttl: 900, varyBy: ['user_id', 'date'])]
-public function getUserData(Request $request): Reply {
+// One reply per combination of category and page, shared by every visitor, guests included
+#[Action]
+#[CacheReply(ttl: 900, varyBy: ['category', 'page'])]
+public function getProducts(Request $request): Reply {
     $action = $request->getAction();
-    $userId = $action->get('user_id');
-    $date = $action->get('date');
+    $category = $action->get('category');
+    $page = $action->get('page');
 
-    // Different cache for each user_id/date combination
+    // The reply must depend on these arguments only, not on who calls
 }
 ```
+
+With `varyBy`, the reply is keyed by the listed action arguments only, and served to anyone who sends the same values, logged in or not. Put nothing in it that depends on the visitor. `"7"` and `7` are two different entries; each new value is a new entry, so validate the arguments (a 400 reply is never cached).
+
+### Cache with Custom Key
+
+```php
+#[Action]
+#[CacheReply(ttl: 1800, key: 'my_custom_key')]
+public function myAction(Request $request): Reply {
+    // Stored under fern:action:cache:my_custom_key:user:<user ID>
+}
+```
+
+`key` replaces the controller and action names in the cache key; the user ID or the `varyBy` hash still follows it.
 
 ## Manual Cache Invalidation
 
@@ -430,21 +459,24 @@ If you need to manually clear cached action responses:
 ```php
 use Fern\Core\Utils\Cache;
 
-// Clear specific cache key
-Cache::delete('action_cache_key');
+// One reply without varyBy: the generated key (see below), here with key: 'my_custom_key' for user 7
+Cache::delete('fern:action:cache:my_custom_key:user:7');
 
-// Clear all caches
+// The reply of getStats for the period "30d": the SHA-256 of the JSON of the varyBy arguments, in their order
+Cache::delete('fern:action:cache:App\Controllers\DashboardController:getStats:'
+    . hash('sha256', json_encode(['period' => '30d'], JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR)));
+
+// Clear every Fern cache entry, cached replies included
 Cache::flush();
 ```
 
 ## Cache Key Generation
 
-Cache keys are auto-generated based on:
-1. Action name
-2. Controller class
-3. `varyBy` parameters when specified, otherwise the current user ID
+Cache keys start with `fern:action:cache:`, followed by:
+1. The controller class and the action name, `<class>:<action>` (or the `key` argument instead of both)
+2. `:` and the SHA-256 of the JSON of the `varyBy` arguments when specified, so two different sets of values never share a key; otherwise `:user:` and the current user ID. Without `varyBy`, a guest's call is not cached, unless `sharedByGuests: true` gives all guests one shared entry (`...:user:0`)
 
-Example generated key: `fern_action_cache_DashboardController_getUserStats_user_id_42`
+Example generated keys: `fern:action:cache:App\Controllers\DashboardController:getStats:<sha256 of {"period":"30d"}>`, `fern:action:cache:App\Controllers\DashboardController:getUserStats:user:7`
 
 ## Performance Considerations
 
@@ -464,10 +496,13 @@ Example generated key: `fern_action_cache_DashboardController_getUserStats_user_
 
 ## Key Points
 
-- `#[CacheReply]` caches the entire Reply object
+- `#[CacheReply]` caches the entire Reply object, without its `Set-Cookie` header
+- Only a 2xx reply is cached: the 400 of `getStats` for an unknown period is sent, never stored
 - TTL is in seconds
-- `varyBy` creates separate caches for parameter combinations
-- Caches are stored using WordPress transients by default
+- `varyBy` creates separate caches for parameter combinations, shared by every visitor
+- Without `varyBy`: one entry per logged-in user, none for guests unless `sharedByGuests: true`
+- Each reply is its own cache entry: in the object cache (group `fern-cache`) when the site has a persistent object cache, otherwise in a transient that WordPress does not autoload
 - Combine with `#[Nonce]` and `#[RequireCapabilities]` for security
 - Nonce, capability and `can_run` checks run before the cache is read, so a cached reply never skips them
 - Cached responses bypass action execution entirely
+- In development (`WP_ENV=development`), the cache is never read: every call runs the action

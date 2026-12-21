@@ -45,10 +45,7 @@ class Vanilla implements RenderingEngine {
    * @throws InvalidArgumentException
    */
   public function renderBlock(string $block, array $data = []): string {
-    $block = str_replace('.php', '', $block);
-    $path = $this->blocksPath . $block . '.php';
-
-    return $this->renderTemplate($path, $data);
+    return $this->renderTemplate($this->templateFile($this->blocksPath, $block), $data);
   }
 
   /**
@@ -60,10 +57,38 @@ class Vanilla implements RenderingEngine {
    * @throws InvalidArgumentException
    */
   public function render(string $template, array $data = []): string {
-    $template = str_replace('.php', '', $template);
-    $path = $this->path . $template . '.php';
+    return $this->renderTemplate($this->templateFile($this->path, $template), $data);
+  }
 
-    return $this->renderTemplate($path, $data);
+  /**
+   * The file of a template inside a folder, which the name can never leave
+   *
+   * @param string $folder The folder, with a trailing slash
+   * @param string $name   The template name, with or without its .php extension
+   *
+   * @throws InvalidArgumentException When the name is absolute or goes up, the file is missing, or it resolves outside the folder
+   */
+  private function templateFile(string $folder, string $name): string {
+    $name = str_replace('.php', '', $name);
+
+    if (str_starts_with($name, '/') || str_starts_with($name, '\\') || str_contains($name, '..')) {
+      throw new InvalidArgumentException('Invalid template name. It must be a path inside the templates folder.');
+    }
+
+    $path = $folder . $name . '.php';
+
+    if (!file_exists($path)) {
+      throw new InvalidArgumentException('Template not found. Check that you have set the correct path in your config.');
+    }
+
+    $realFolder = realpath($folder);
+    $realPath = realpath($path);
+
+    if ($realFolder === false || $realPath === false || !str_starts_with($realPath, rtrim($realFolder, '/') . '/')) {
+      throw new InvalidArgumentException('Invalid template name. It must be a path inside the templates folder.');
+    }
+
+    return $path;
   }
 
   /**
@@ -71,14 +96,8 @@ class Vanilla implements RenderingEngine {
    *
    * @param string               $path The path to the template
    * @param array<string, mixed> $data The data to pass to the template
-   *
-   * @throws InvalidArgumentException
    */
   private function renderTemplate(string $path, array $data = []): string {
-    if (!file_exists($path)) {
-      throw new InvalidArgumentException('Template not found. Check that you have set the correct path in your config.');
-    }
-
     ob_start();
 
     try {

@@ -30,16 +30,16 @@ use Fern\Core\Wordpress\Filters;
  */
 class Request extends Singleton {
   /**
-   * @var int The ID of the current request (post, page, or term ID).
-   */
-  private int $id;
-
-  /**
-   * Holds the parsed request payload. Initialized to an empty string to avoid accessing an uninitialised typed property when the request does not contain a body.
+   * Holds the parsed request payload, read and decoded on first use (see parseBody()).
    *
    * @var RequestBody
    */
   private mixed $body = '';
+
+  /**
+   * @var bool Whether the payload has been read and decoded.
+   */
+  private bool $bodyParsed = false;
 
   /**
    * @var string The content type of the request.
@@ -106,10 +106,14 @@ class Request extends Singleton {
    */
   private ?bool $isArchive = null;
 
+  /**
+   * @var Action|null The action of this request, parsed from its body on first use
+   */
+  private ?Action $action = null;
+
   public function __construct() {
     parent::__construct();
 
-    $this->id = $this->getCurrentId();
     $this->contentType = Types::getSafeString($_SERVER['CONTENT_TYPE'] ?? '');
 
     $headers = function_exists('getallheaders') ? getallheaders() : [];
@@ -131,8 +135,6 @@ class Request extends Singleton {
 
     $this->url = \untrailingslashit(\get_home_url()) . $this->requestedUri;
     $this->query = $this->parseUrlParams();
-
-    $this->parseBody();
   }
 
   /**
@@ -161,6 +163,8 @@ class Request extends Singleton {
    * @return UploadedFiles|null
    */
   public function getFiles(): ?array {
+    $this->parseBody();
+
     return $this->files;
   }
 
@@ -186,10 +190,10 @@ class Request extends Singleton {
   }
 
   /**
-   * Gets the action from the request.
+   * Gets the action of this request, parsed from its body on first use.
    */
   public function getAction(): Action {
-    return Action::getCurrent();
+    return $this->action ??= new Action($this);
   }
 
   /**
@@ -320,12 +324,11 @@ class Request extends Singleton {
   }
 
   /**
-   * Gets the page ID associated with the request.
-   *
-   * @return int|null The wordpress page ID or NULL if the requests is handled by the Heracles Router in heracles/routes.php.
+   * The same as getCurrentId(): the ID of the post or page shown, of the term on a term archive, and of the first post
+   * listed on the blog page or another list of posts. -1 for none.
    */
-  public function getId(): ?int {
-    return $this->id;
+  public function getId(): int {
+    return $this->getCurrentId();
   }
 
   /**
@@ -334,6 +337,8 @@ class Request extends Singleton {
    * @return mixed The parsed payload.
    */
   public function getBody(): mixed {
+    $this->parseBody();
+
     return $this->body;
   }
 
@@ -345,6 +350,8 @@ class Request extends Singleton {
    * @return mixed|null The parameter value or null if the parameter is not set.
    */
   public function getBodyParam(string $key) {
+    $this->parseBody();
+
     return $this->body[$key] ?? null;
   }
 
@@ -629,8 +636,8 @@ class Request extends Singleton {
    */
   public function toArray(): array {
     return [
-      'id' => $this->id,
-      'body' => $this->body,
+      'id' => $this->getId(),
+      'body' => $this->getBody(),
       'contentType' => $this->contentType,
       'headers' => $this->headers,
       'code' => $this->getCode(),
@@ -728,12 +735,13 @@ class Request extends Singleton {
   }
 
   /**
-   * Determine if the current request is a sitemap.
+   * Determine if the current request is a sitemap, from the path of its URL only (never its query string).
    */
   public function isSitemap(): bool {
-    $url = basename($this->getUrl());
+    $path = parse_url($this->requestedUri, PHP_URL_PATH);
+    $file = basename(is_string($path) ? $path : '');
 
-    return str_contains($url, 'sitemap') && str_ends_with($url, '.xml');
+    return str_contains($file, 'sitemap') && str_ends_with($file, '.xml');
   }
 
   /**
@@ -814,9 +822,16 @@ class Request extends Singleton {
   }
 
   /**
-   * Parse the incomming request body and sets its content type.
+   * Reads and decodes the incoming request body, once, on the first read of the body or the files: a request whose
+   * body Fern never reads (a REST or admin request) never copies or decodes it.
    */
   private function parseBody(): void {
+    if ($this->bodyParsed) {
+      return;
+    }
+
+    $this->bodyParsed = true;
+
     if ($this->contentType === '') {
       $this->body = [];
 
