@@ -266,16 +266,17 @@ describe('a cache folder PHP cannot write', function (): void {
     writeFile($this->autoloaderRoot, 'App/_first.php', "<?php define('{$marker}_FIRST', true);\n");
     chmod($this->autoloaderRoot . '/cache', 0555);
 
-    Autoloader::load();
-    writeFile($this->autoloaderRoot, 'App/_added.php', "<?php define('{$marker}_ADDED', true);\n");
-    // A deploy deleted a file of the list.
-    unlink($this->autoloaderRoot . '/App/_first.php');
-    resetAutoloaderCache();
-    Singleton::flushInstances();
-    Config::getInstance()->setConfig(['root' => $this->autoloaderRoot, 'core' => ['cache_dir' => $this->autoloaderRoot . '/cache']]);
-    Autoloader::load();
+    $log = logWrittenBy(function () use ($marker): void {
+      Autoloader::load();
+      writeFile($this->autoloaderRoot, 'App/_added.php', "<?php define('{$marker}_ADDED', true);\n");
+      // A deploy deleted a file of the list.
+      unlink($this->autoloaderRoot . '/App/_first.php');
+      resetAutoloaderCache();
+      Singleton::flushInstances();
+      Config::getInstance()->setConfig(['root' => $this->autoloaderRoot, 'core' => ['cache_dir' => $this->autoloaderRoot . '/cache']]);
+      Autoloader::load();
+    });
     chmod($this->autoloaderRoot . '/cache', 0777);
-    $log = (string) file_get_contents($this->autoloaderRoot . '/logs/debug.log');
 
     expect(defined($marker . '_FIRST'))->toBeTrue()
       ->and(defined($marker . '_ADDED'))->toBeFalse()

@@ -42,3 +42,25 @@ pest()->extend(WPTestCase::class)->in(
 expect()->extend('toBeNullOr', function (mixed $expected) {
   return $this->value === null ? $this->toBeNull() : $this->toBe($expected);
 });
+
+/*
+|--------------------------------------------------------------------------
+| Helpers
+|--------------------------------------------------------------------------
+*/
+
+/**
+ * Runs $run and returns what it added to Fern's log file.
+ *
+ * Reads the file the Logger writes to rather than `<root>/logs/debug.log`: LoggerTest defines
+ * WP_DEBUG_LOG when Pest loads it, which moves the log for the rest of the run.
+ */
+function logWrittenBy(callable $run): string {
+  $path = Fern\Core\Logger\Logger::getLogFilePath();
+  clearstatcache();
+  $before = is_file($path) ? (int) filesize($path) : 0;
+  $run();
+  clearstatcache();
+
+  return is_file($path) ? substr((string) file_get_contents($path), $before) : '';
+}

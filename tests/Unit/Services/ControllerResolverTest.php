@@ -399,15 +399,16 @@ describe('a cache folder PHP cannot write', function (): void {
     chmod($this->resolverRoot . '/cache', 0555);
     $loaded = [];
 
-    for ($request = 0; $request < 3; $request++) {
-      \Fern\Core\Factory\Singleton::flushInstances();
-      useResolverRoot($this->resolverRoot);
-      resetResolverStatics();
-      $loaded[] = ControllerResolver::getInstance()->getCacheStats()['registry_loaded'];
-    }
+    $log = logWrittenBy(function () use (&$loaded): void {
+      for ($request = 0; $request < 3; $request++) {
+        \Fern\Core\Factory\Singleton::flushInstances();
+        useResolverRoot($this->resolverRoot);
+        resetResolverStatics();
+        $loaded[] = ControllerResolver::getInstance()->getCacheStats()['registry_loaded'];
+      }
+    });
 
     chmod($this->resolverRoot . '/cache', 0777);
-    $log = (string) file_get_contents($this->resolverRoot . '/logs/debug.log');
 
     expect($loaded)->toBe([false, true, true])
       ->and(ControllerResolver::getInstance()->resolve('view', 'unwritable'))->toBe($class)
