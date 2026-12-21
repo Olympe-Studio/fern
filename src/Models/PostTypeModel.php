@@ -15,17 +15,52 @@ use WP_Query;
  */
 abstract class PostTypeModel {
   /**
+   * Most posts a finder returns when neither it nor its caller sets `posts_per_page`. Redeclare it in a model to change it.
+   */
+  public const DEFAULT_LIMIT = 100;
+
+  /**
    * Get the post type.
    */
   abstract public static function getPostType(): string;
 
   /**
-   * Query the posts.
+   * What `prime` can preload for all the posts of a query at once.
+   */
+  private const PRIMES = ['thumbnails', 'terms', 'authors'];
+
+  /**
+   * Query the posts: a WP_Query on the model's post type, with WordPress' defaults (`posts_per_page` from the reading
+   * settings, a count of the matching rows for pagination).
    *
-   * @param array<string, mixed> $args
+   * @param array<string, mixed> $args WP_Query arguments, plus `prime`: what to preload for all the posts at once
+   *                                   (`thumbnails`, `terms`, `authors`), so that reading them post by post runs no query
+   *
+   * @throws InvalidArgumentException If `prime` names something else
    */
   public static function query(array $args = []): WP_Query {
-    return new WP_Query([...$args, 'post_type' => static::getPostType()]);
+    $prime = self::primes($args['prime'] ?? []);
+    unset($args['prime']);
+
+    if (in_array('terms', $prime, true)) {
+      $args['update_post_term_cache'] = true;
+    }
+
+    $query = new WP_Query([...$args, 'post_type' => static::getPostType()]);
+    $posts = array_values(array_filter($query->posts, fn($post) => $post instanceof WP_Post));
+
+    // A list of IDs (`fields`) has nothing to preload.
+    if ($posts !== []) {
+      if (in_array('thumbnails', $prime, true)) {
+        update_post_thumbnail_cache($query);
+      }
+
+      if (in_array('authors', $prime, true)) {
+        update_post_author_caches($posts);
+      }
+    }
+
+    return $query;
   }
 
   /**
@@ -115,22 +150,23 @@ abstract class PostTypeModel {
   }
 
   /**
-   * Get multiple posts by IDs.
+   * Get multiple posts by IDs, in the order of the IDs.
    *
-   * @param array<int> $ids Array of post IDs
+   * @param array<int>           $ids  Array of post IDs
+   * @param array<string, mixed> $args Extra WP_Query arguments, which override the finder's
    *
    * @return array<int, WP_Post>
    */
-  public static function findByIds(array $ids): array {
+  public static function findByIds(array $ids, array $args = []): array {
     if ($ids === []) {
       return [];
     }
 
-    $posts = static::query([
+    $posts = self::find([
       'post__in' => $ids,
-      'posts_per_page' => -1,
+      'posts_per_page' => count($ids),
       'orderby' => 'post__in',
-    ])->get_posts();
+    ], $args);
 
     return array_values(array_filter($posts, fn($post) => $post instanceof WP_Post));
   }
@@ -147,43 +183,46 @@ abstract class PostTypeModel {
   /**
    * Get the latest posts.
    *
-   * @param int $limit Number of posts to return
+   * @param int                  $limit Number of posts to return
+   * @param array<string, mixed> $args  Extra WP_Query arguments, which override the finder's
    *
    * @return array<int|WP_Post>
    */
-  public static function latest(int $limit = 10): array {
-    return static::query([
+  public static function latest(int $limit = 10, array $args = []): array {
+    return self::find([
       'posts_per_page' => $limit,
       'orderby' => 'date',
       'order' => 'DESC',
-    ])->get_posts();
+    ], $args);
   }
 
   /**
    * Get posts by author.
    *
-   * @param int $authorId The author ID
-   * @param int $limit    Posts per page (-1 for all)
+   * @param int                  $authorId The author ID
+   * @param int|null             $limit    Number of posts to return (-1 for all), null for DEFAULT_LIMIT
+   * @param array<string, mixed> $args     Extra WP_Query arguments, which override the finder's
    *
    * @return array<int|WP_Post>
    */
-  public static function findByAuthor(int $authorId, int $limit = -1): array {
-    return static::query([
+  public static function findByAuthor(int $authorId, ?int $limit = null, array $args = []): array {
+    return self::find([
       'author' => $authorId,
-      'posts_per_page' => $limit,
-    ])->get_posts();
+      'posts_per_page' => $limit ?? static::DEFAULT_LIMIT,
+    ], $args);
   }
 
   /**
    * Get posts by date range.
    *
-   * @param string $after  Date string (Y-m-d)
-   * @param string $before Date string (Y-m-d)
+   * @param string               $after  Date string (Y-m-d)
+   * @param string               $before Date string (Y-m-d)
+   * @param array<string, mixed> $args   Extra WP_Query arguments, which override the finder's
    *
    * @return array<int|WP_Post>
    */
-  public static function findByDateRange(string $after, string $before): array {
-    return static::query([
+  public static function findByDateRange(string $after, string $before, array $args = []): array {
+    return self::find([
       'date_query' => [
         [
           'after' => $after,
@@ -191,38 +230,45 @@ abstract class PostTypeModel {
           'inclusive' => true,
         ],
       ],
-      'posts_per_page' => -1,
-    ])->get_posts();
+    ], $args);
   }
 
   /**
    * Search posts.
    *
    * @param string               $search    Search term
-   * @param array<string, mixed> $extraArgs Additional query arguments
+   * @param array<string, mixed> $extraArgs Extra WP_Query arguments, which override the finder's
    *
    * @return array<int|WP_Post>
    */
   public static function search(string $search, array $extraArgs = []): array {
-    return static::query([
-      's' => $search,
-      'posts_per_page' => -1,
-      ...$extraArgs,
-    ])->get_posts();
+    return self::find(['s' => $search], $extraArgs);
   }
 
   /**
    * Get posts by their status.
    *
-   * @param string $status Post status (publish, draft, private, etc.)
+   * @param string               $status Post status (publish, draft, private, etc.)
+   * @param array<string, mixed> $args   Extra WP_Query arguments, which override the finder's
    *
    * @return array<int|WP_Post>
    */
-  public static function findByStatus(string $status): array {
-    return static::query([
-      'post_status' => $status,
-      'posts_per_page' => -1,
-    ])->get_posts();
+  public static function findByStatus(string $status, array $args = []): array {
+    return self::find(['post_status' => $status], $args);
+  }
+
+  /**
+   * Get the IDs of the posts matching WP_Query arguments, without loading the posts: at most DEFAULT_LIMIT unless the
+   * arguments set `posts_per_page`.
+   *
+   * @param array<string, mixed> $args WP_Query arguments
+   *
+   * @return array<int, int>
+   */
+  public static function ids(array $args = []): array {
+    $ids = self::find([], [...$args, 'fields' => 'ids']);
+
+    return array_values(array_filter($ids, 'is_int'));
   }
 
   /**
@@ -246,5 +292,49 @@ abstract class PostTypeModel {
     }
 
     return $result;
+  }
+
+  /**
+   * Run a finder's query: at most DEFAULT_LIMIT posts unless the finder or the caller sets `posts_per_page`, no count
+   * of the matching rows (a finder returns no pagination), sticky posts in their place, terms loaded only when `prime`
+   * asks for them.
+   *
+   * @param array<string, mixed> $finderArgs The finder's WP_Query arguments
+   * @param array<string, mixed> $args       The caller's, which override them
+   *
+   * @return array<int|WP_Post>
+   */
+  private static function find(array $finderArgs, array $args): array {
+    // `posts`, not get_posts(): WP_Query already ran in its constructor, get_posts() would run it again.
+    return static::query([
+      'posts_per_page' => static::DEFAULT_LIMIT,
+      'no_found_rows' => true,
+      'ignore_sticky_posts' => true,
+      'update_post_term_cache' => false,
+      ...$finderArgs,
+      ...$args,
+    ])->posts;
+  }
+
+  /**
+   * @return list<string> The preloads `prime` asks for
+   *
+   * @throws InvalidArgumentException If it names something else
+   */
+  private static function primes(mixed $prime): array {
+    $names = [];
+
+    foreach ((array) $prime as $name) {
+      if (!is_string($name) || !in_array($name, self::PRIMES, true)) {
+        throw new InvalidArgumentException(sprintf(
+          'Unknown prime "%s": use thumbnails, terms or authors.',
+          is_scalar($name) ? (string) $name : get_debug_type($name),
+        ));
+      }
+
+      $names[] = $name;
+    }
+
+    return $names;
   }
 }

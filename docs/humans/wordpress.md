@@ -498,6 +498,103 @@ Filters::on('fern:core:http:request:queried_object_id', function(int $id): int {
 
 ---
 
+## Models
+
+`Fern\Core\Models\PostTypeModel` and `Fern\Core\Models\TaxonomyModel` give a post type or a taxonomy static
+helpers. A model names its post type or taxonomy:
+
+```php
+// src/App/Models/Article.php
+namespace App\Models;
+
+use Fern\Core\Models\PostTypeModel;
+
+class Article extends PostTypeModel {
+    public static function getPostType(): string {
+        return 'article';
+    }
+}
+```
+
+### Finders
+
+Each finder returns an array of posts and is bounded: it never loads every post unless you ask.
+
+| Finder | Returns | Default limit |
+|---|---|---|
+| `latest(int $limit = 10, array $args = [])` | newest first | `$limit` |
+| `findByIds(array $ids, array $args = [])` | `WP_Post[]`, in the order of `$ids` | one per ID |
+| `findByAuthor(int $authorId, ?int $limit = null, array $args = [])` | | `$limit`, or `DEFAULT_LIMIT` |
+| `findByDateRange(string $after, string $before, array $args = [])` | | `DEFAULT_LIMIT` |
+| `search(string $search, array $extraArgs = [])` | | `DEFAULT_LIMIT` |
+| `findByStatus(string $status, array $args = [])` | | `DEFAULT_LIMIT` |
+| `ids(array $args = [])` | `int[]`, the IDs only (`fields => ids`) | `DEFAULT_LIMIT` |
+
+- `DEFAULT_LIMIT` is 100 (the cap of `per_page` in the WordPress REST API). Redeclare it in a model to change it
+  (`public const DEFAULT_LIMIT = 500;`), or pass `['posts_per_page' => -1]` to one call to get every post.
+- The last argument takes any `WP_Query` argument; it overrides the finder's own (`orderby`, `posts_per_page`,
+  `post_status`, `meta_query`…).
+- A finder does not count the matching rows (`no_found_rows`: no `SQL_CALC_FOUND_ROWS`, no `FOUND_ROWS()`), keeps sticky
+  posts in their place (`ignore_sticky_posts`), and runs its query once.
+- It loads the meta of its posts in one query (WordPress' default), but not their terms: ask for them with `prime`.
+
+### Preloading: `prime`
+
+`prime` loads, for all the posts of a list at once, what a template reads post by post. Without it, each
+`get_the_post_thumbnail_url()` costs two queries per post (the image and its meta), each `get_the_terms()` one or two.
+
+| `prime` | Loads | With |
+|---|---|---|
+| `thumbnails` | the featured images and their meta | `update_post_thumbnail_cache()` |
+| `terms` | the terms of every taxonomy of the posts | `update_post_term_cache` |
+| `authors` | the authors and their meta | `update_post_author_caches()` |
+
+```php
+$articles = Article::latest(12, ['prime' => ['thumbnails', 'terms', 'authors']]);
+
+foreach ($articles as $article) {
+    $image = get_the_post_thumbnail_url($article, 'medium');                   // no query
+    $topics = get_the_terms($article, 'topic');                                // no query
+    $author = get_the_author_meta('display_name', (int) $article->post_author); // no query
+}
+```
+
+Measured on a real site (12 blog posts, no persistent object cache): 33 queries without `prime`, 11 with it, and 11
+for 3 posts as for 12. An unknown name throws an `InvalidArgumentException`. `prime` does nothing on a list of IDs.
+
+### Paginated lists: `query()`
+
+`query(array $args)` is the `WP_Query` of the model's post type with WordPress' defaults: `posts_per_page` from
+*Settings › Reading*, and the count of matching rows that `found_posts` and `max_num_pages` need. It takes `prime` too.
+
+```php
+$query = Article::query(['paged' => $page, 'posts_per_page' => 12, 'prime' => ['thumbnails']]);
+$pages = $query->max_num_pages;
+```
+
+### Taxonomies
+
+```php
+// src/App/Models/Topic.php
+class Topic extends TaxonomyModel {
+    public static function getTaxonomy(): string {
+        return 'topic';
+    }
+}
+
+$topics = Topic::query(['hide_empty' => true]);  // WP_Term_Query, at most DEFAULT_LIMIT (100) terms
+$all = Topic::query(['number' => 0]);             // every term
+$byPost = Topic::getForPosts([12, 15, 18]);       // [12 => [WP_Term, …], 15 => [], 18 => […]], loaded at once
+$trail = Topic::getAncestors($termId);            // parent first, root last, two queries at most whatever the depth
+```
+
+`getForPost(int $postId)` returns what `get_the_terms()` returns for one post; `getForPosts(array $postIds)` first loads
+the posts not loaded yet and the terms of all of them, in a fixed number of queries whatever the number of posts (12
+posts: 55 queries with `getForPost()` in a loop, 5 with `getForPosts()`), then returns each post's terms, `[]` for a
+post without any.
+
+---
+
 ## Common Patterns
 
 ### Registering Post Types

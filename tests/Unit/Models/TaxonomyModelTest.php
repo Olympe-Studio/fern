@@ -32,7 +32,12 @@ describe('query', function (): void {
     $query = TestCategoryModel::query(['hide_empty' => false]);
 
     expect($query)->toBeInstanceOf(WP_Term_Query::class)
-      ->and($query->query_vars)->toBe(['taxonomy' => 'category', 'hide_empty' => false]);
+      ->and($query->query_vars)->toMatchArray(['taxonomy' => 'category', 'hide_empty' => false]);
+  });
+
+  it('returns at most 100 terms unless the caller sets number', function (): void {
+    expect(TestCategoryModel::query()->query_vars['number'])->toBe(100)
+      ->and(TestCategoryModel::query(['number' => 0])->query_vars['number'])->toBe(0);
   });
 
   it('returns the mocked terms', function (): void {
@@ -123,6 +128,40 @@ describe('getForPost', function (): void {
     Functions\when('get_the_terms')->justReturn($error);
 
     expect(TestCategoryModel::getForPost(15))->toBe($error);
+  });
+});
+
+describe('getForPosts', function (): void {
+  it('loads the terms of several posts at once and returns them by post', function (): void {
+    $news = new WP_Term(['term_id' => 1]);
+    $tips = new WP_Term(['term_id' => 2]);
+
+    Functions\when('get_taxonomy')->justReturn((object) ['object_type' => ['post']]);
+    Functions\expect('_prime_post_caches')->once()->with([10, 11, 12], false, false);
+    Functions\expect('update_object_term_cache')->once()->with([10, 11, 12], ['post']);
+    Functions\expect('wp_get_object_terms')->never();
+    Functions\when('get_the_terms')->alias(static fn (int $id, string $taxonomy): array|false => match ($id) {
+      10 => [$news],
+      11 => [$news, $tips],
+      default => false,
+    });
+
+    expect(TestCategoryModel::getForPosts([10, 11, 12, 11]))->toBe([10 => [$news], 11 => [$news, $tips], 12 => []]);
+  });
+
+  it('gives no terms for a taxonomy WordPress does not know', function (): void {
+    Functions\when('get_taxonomy')->justReturn(false);
+    Functions\when('_prime_post_caches')->justReturn(null);
+    Functions\expect('update_object_term_cache')->never();
+    Functions\when('get_the_terms')->justReturn(new WP_Error('invalid_taxonomy', 'bad'));
+
+    expect(TestCategoryModel::getForPosts([10]))->toBe([10 => []]);
+  });
+
+  it('queries nothing for no post', function (): void {
+    Functions\expect('update_object_term_cache')->never();
+
+    expect(TestCategoryModel::getForPosts([]))->toBe([]);
   });
 });
 
@@ -253,6 +292,7 @@ describe('getAncestors', function (): void {
 
   it('returns an empty array for a root level term', function (): void {
     Functions\when('get_term')->justReturn(new WP_Term(['term_id' => 9, 'parent' => 0]));
+    Functions\expect('_prime_term_caches')->never();
 
     expect(TestCategoryModel::getAncestors(9))->toBe([]);
   });
@@ -262,6 +302,8 @@ describe('getAncestors', function (): void {
     $mid = new WP_Term(['term_id' => 2, 'parent' => 1]);
     $root = new WP_Term(['term_id' => 1, 'parent' => 0]);
 
+    Functions\when('_get_term_hierarchy')->justReturn([1 => [2], 2 => [3]]);
+    Functions\when('_prime_term_caches')->justReturn(null);
     Functions\when('get_term')->alias(static function (int $id) use ($child, $mid, $root): WP_Term {
       return match ($id) {
         3 => $child,
@@ -273,14 +315,58 @@ describe('getAncestors', function (): void {
     expect(TestCategoryModel::getAncestors(3))->toBe([$mid, $root]);
   });
 
+  it('loads the ancestors above the parent in one query, whatever the depth', function (int $depth): void {
+    // Term N's parent is N - 1, up to the root term 1; the walk starts from the deepest, depth + 1.
+    $terms = [];
+    $hierarchy = [];
+
+    foreach (range(1, $depth + 1) as $id) {
+      $terms[$id] = new WP_Term(['term_id' => $id, 'parent' => $id - 1]);
+
+      if ($id > 1) {
+        $hierarchy[$id - 1] = [$id];
+      }
+    }
+
+    Functions\when('_get_term_hierarchy')->justReturn($hierarchy);
+    Functions\expect('_prime_term_caches')->once()->with(range($depth - 1, 1, -1));
+    Functions\when('get_term')->alias(static fn (int $id): ?WP_Term => $terms[$id] ?? null);
+
+    expect(TestCategoryModel::getAncestors($depth + 1))->toBe(array_reverse(array_slice($terms, 0, $depth)));
+  })->with([2, 6]);
+
+  it('reads only the parent of a term one level deep', function (): void {
+    $child = new WP_Term(['term_id' => 2, 'parent' => 1]);
+    $root = new WP_Term(['term_id' => 1, 'parent' => 0]);
+
+    Functions\expect('_get_term_hierarchy')->never();
+    Functions\expect('_prime_term_caches')->never();
+    Functions\when('get_term')->alias(static fn (int $id): WP_Term => $id === 2 ? $child : $root);
+
+    expect(TestCategoryModel::getAncestors(2))->toBe([$root]);
+  });
+
   it('stops walking when a parent fails to resolve to a WP_Term', function (): void {
     $child = new WP_Term(['term_id' => 3, 'parent' => 2]);
 
+    Functions\when('_get_term_hierarchy')->justReturn([2 => [3]]);
+    Functions\when('_prime_term_caches')->justReturn(null);
     Functions\when('get_term')->alias(static function (int $id) use ($child): mixed {
       return $id === 3 ? $child : null;
     });
 
     expect(TestCategoryModel::getAncestors(3))->toBe([]);
+  });
+
+  it('stops on a loop in the parents instead of walking forever, without listing the term itself', function (): void {
+    $a = new WP_Term(['term_id' => 1, 'parent' => 2]);
+    $b = new WP_Term(['term_id' => 2, 'parent' => 1]);
+
+    Functions\when('_get_term_hierarchy')->justReturn([2 => [1], 1 => [2]]);
+    Functions\when('_prime_term_caches')->justReturn(null);
+    Functions\when('get_term')->alias(static fn (int $id): WP_Term => $id === 1 ? $a : $b);
+
+    expect(TestCategoryModel::getAncestors(1))->toBe([$b]);
   });
 });
 

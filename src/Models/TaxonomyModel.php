@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Fern\Core\Models;
 
+use Fern\Core\Utils\Types;
 use InvalidArgumentException;
 use WP_Error;
 use WP_Term;
@@ -14,19 +15,25 @@ use WP_Term_Query;
  */
 abstract class TaxonomyModel {
   /**
+   * Most terms query() returns when the caller does not set `number`. Redeclare it in a model to change it.
+   */
+  public const DEFAULT_LIMIT = 100;
+
+  /**
    * Get the taxonomy name.
    */
   abstract public static function getTaxonomy(): string;
 
   /**
-   * Query the terms.
+   * Query the terms: at most DEFAULT_LIMIT unless the arguments set `number` (0 for all).
    *
-   * @param array<string, mixed> $args
+   * @param array<string, mixed> $args WP_Term_Query arguments
    */
   public static function query(array $args = []): WP_Term_Query {
     /** @var array{taxonomy: string} $queryArgs */
     $queryArgs = [
       'taxonomy' => static::getTaxonomy(),
+      'number' => static::DEFAULT_LIMIT,
       ...$args,
     ];
 
@@ -68,6 +75,38 @@ abstract class TaxonomyModel {
    */
   public static function getForPost(int $postId): mixed {
     return get_the_terms($postId, static::getTaxonomy());
+  }
+
+  /**
+   * Get the terms of several posts, loaded at once instead of one query per post.
+   *
+   * @param array<int> $postIds Post IDs
+   *
+   * @return array<int, array<int, WP_Term>> The terms of each post, by post ID; [] for a post without terms
+   */
+  public static function getForPosts(array $postIds): array {
+    $postIds = array_values(array_unique($postIds));
+
+    if ($postIds === []) {
+      return [];
+    }
+
+    // get_the_terms() reads the post, then its terms: load both for every post in one query each.
+    _prime_post_caches($postIds, false, false);
+    $taxonomy = get_taxonomy(static::getTaxonomy());
+
+    if ($taxonomy !== false) {
+      update_object_term_cache($postIds, $taxonomy->object_type);
+    }
+
+    $terms = [];
+
+    foreach ($postIds as $postId) {
+      $postTerms = static::getForPost($postId);
+      $terms[$postId] = is_array($postTerms) ? array_values($postTerms) : [];
+    }
+
+    return $terms;
   }
 
   /**
@@ -125,7 +164,7 @@ abstract class TaxonomyModel {
   }
 
   /**
-   * Get the term ancestors.
+   * Get the term ancestors, from its parent to the root, in two queries at most whatever the depth.
    *
    * @param int $termId Term ID
    *
@@ -134,21 +173,31 @@ abstract class TaxonomyModel {
    * @throws InvalidArgumentException If term ID is invalid or term not found
    */
   public static function getAncestors(int $termId): array {
-    $ancestors = [];
     $term = static::getById($termId);
 
     if (!$term instanceof WP_Term) {
       throw new InvalidArgumentException('Term not found');
     }
 
-    while ($term->parent) {
+    $ancestors = [];
+    $seen = [$term->term_id];
+    $primed = false;
+
+    while ($term->parent !== 0 && !in_array($term->parent, $seen, true)) {
       $parent = static::getById($term->parent);
 
-      if ($parent instanceof WP_Term) {
-        $ancestors[] = $parent;
-        $term = $parent;
-      } else {
+      if (!$parent instanceof WP_Term) {
         break;
+      }
+
+      $ancestors[] = $parent;
+      $seen[] = $parent->term_id;
+      $term = $parent;
+
+      // Deeper than one level: load the rest of the chain at once instead of one query per level.
+      if (!$primed && $term->parent !== 0) {
+        _prime_term_caches(self::ancestorIds($term));
+        $primed = true;
       }
     }
 
@@ -186,5 +235,29 @@ abstract class TaxonomyModel {
       'total' => $totalCount,
       'with_posts' => $withPostsCount,
     ];
+  }
+
+  /**
+   * The IDs of a term's ancestors, from WordPress' map of the taxonomy's parents (an option, built once), without
+   * loading any term.
+   *
+   * @return array<int, int>
+   */
+  private static function ancestorIds(WP_Term $term): array {
+    $parents = [];
+
+    foreach (_get_term_hierarchy(static::getTaxonomy()) as $parentId => $childIds) {
+      foreach ((array) $childIds as $childId) {
+        $parents[Types::getSafeInt($childId)] = (int) $parentId;
+      }
+    }
+
+    $ids = [];
+
+    for ($id = $term->parent; $id !== 0 && $id !== $term->term_id && !in_array($id, $ids, true); $id = $parents[$id] ?? 0) {
+      $ids[] = $id;
+    }
+
+    return $ids;
   }
 }

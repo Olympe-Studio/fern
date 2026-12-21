@@ -49,7 +49,7 @@ class HomeController extends ViewController implements Controller {
 
 | Document | Description |
 |----------|-------------|
-| [WordPress](./wordpress.md) | Events, Filters, hooks |
+| [WordPress](./wordpress.md) | Events, Filters, hooks, Models, REST API |
 | [Frontend](./frontend.md) | @ferndev/core, @ferndev/woo |
 | [Utilities](./utilities.md) | Cache, JSON |
 

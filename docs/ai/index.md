@@ -42,6 +42,11 @@
 - `Filters::on(name,cb)` - add filter
 - `Filters::apply(name,val,...args)` - apply filter
 
+### Models
+- `Model::latest(n,args)` / `findByIds(ids,args)` / `ids(args)` - bounded finders (DEFAULT_LIMIT 100), args = WP_Query
+- `['prime'=>['thumbnails','terms','authors']]` - batch-load for a list
+- `Tax::getForPosts(ids)` / `Tax::getAncestors(id)` - terms of many posts / a term's ancestors at once
+
 ### Cache
 - `Cache::set(key,val,persist,ttl)` - store
 - `Cache::get(key)` - retrieve
@@ -78,7 +83,7 @@
 - [http.md](./http.md) - Request,Reply,Action,File
 - [controllers.md](./controllers.md) - Controller,Attributes
 - [views.md](./views.md) - Views,RenderingEngine
-- [wordpress.md](./wordpress.md) - Events,Filters,Hooks
+- [wordpress.md](./wordpress.md) - Events,Filters,Hooks,Models,REST
 - [utilities.md](./utilities.md) - Cache,JSON
 - [frontend.md](./frontend.md) - @ferndev/core,@ferndev/woo
 - [cli.md](./cli.md) - WP-CLI commands

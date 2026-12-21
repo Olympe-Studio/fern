@@ -67,6 +67,30 @@ sig: `static removeHandlers(str|arr $filter): void`
 - `fern:core:file:disallowed_upload_extensions` - block exts
 - `fern:core:file:allowed_mime_types` - allow mimes
 
+# Models
+
+## PostTypeModel
+sig: `abstract class PostTypeModel` + `static getPostType(): str`
+desc: post type helpers. Finders bounded: `DEFAULT_LIMIT`=100 (redeclare const to change; `['posts_per_page'=>-1]` for all), no_found_rows, ignore_sticky_posts, no term priming unless `prime`; last arg = WP_Query args overriding the finder's
+- `latest(int $limit=10, arr $args=[])`
+- `findByIds(arr $ids, arr $args=[]): WP_Post[]` - limit count($ids), order of ids
+- `findByAuthor(int $authorId, ?int $limit=null, arr $args=[])`
+- `findByDateRange(str $after, str $before, arr $args=[])`
+- `search(str $s, arr $extraArgs=[])`
+- `findByStatus(str $status, arr $args=[])`
+- `ids(arr $args=[]): int[]`
+- `query(arr $args=[]): WP_Query` - WP defaults (option posts_per_page, found_posts) for paginated lists
+prime: `['prime'=>['thumbnails','terms','authors']]` in any finder or query(): batch-load for all posts (fixed query count); unknown name throws InvalidArgumentException
+ex: `Article::latest(12,['prime'=>['thumbnails','terms','authors']])`
+---
+## TaxonomyModel
+sig: `abstract class TaxonomyModel` + `static getTaxonomy(): str`
+- `query(arr $args=[]): WP_Term_Query` - at most DEFAULT_LIMIT (100) terms, `['number'=>0]` for all
+- `getForPost(int $postId)` - get_the_terms
+- `getForPosts(arr $postIds): array<int, WP_Term[]>` - terms of many posts at once (fixed query count), [] when none
+- `getAncestors(int $termId): WP_Term[]` - parent to root, ≤2 queries whatever the depth
+---
+
 # Common Patterns
 
 ## Post Types

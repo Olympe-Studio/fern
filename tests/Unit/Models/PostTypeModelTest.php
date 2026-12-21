@@ -20,6 +20,28 @@ final class RecordingPageModel extends PostTypeModel {
   /** @var array<string, mixed> */
   public static array $lastArgs = [];
 
+  public static ?WP_Query $lastQuery = null;
+
+  public static function getPostType(): string {
+    return 'page';
+  }
+
+  public static function query(array $args = []): WP_Query {
+    self::$lastArgs = $args;
+
+    return self::$lastQuery = parent::query($args);
+  }
+}
+
+/**
+ * Page model whose finders return at most 3 posts by default.
+ */
+final class SmallPageModel extends PostTypeModel {
+  public const DEFAULT_LIMIT = 3;
+
+  /** @var array<string, mixed> */
+  public static array $lastArgs = [];
+
   public static function getPostType(): string {
     return 'page';
   }
@@ -28,6 +50,32 @@ final class RecordingPageModel extends PostTypeModel {
     self::$lastArgs = $args;
 
     return parent::query($args);
+  }
+}
+
+/**
+ * WP_Query that counts the calls to get_posts(), which runs the whole query again in WordPress.
+ */
+final class CountingQuery extends WP_Query {
+  public static int $runs = 0;
+
+  public function get_posts(): array {
+    self::$runs++;
+
+    return parent::get_posts();
+  }
+}
+
+/**
+ * Page model whose queries count how many times they run.
+ */
+final class CountingPageModel extends PostTypeModel {
+  public static function getPostType(): string {
+    return 'page';
+  }
+
+  public static function query(array $args = []): WP_Query {
+    return new CountingQuery([...$args, 'post_type' => 'page']);
   }
 }
 
@@ -278,19 +326,146 @@ describe('get_posts backed finders', function (): void {
     expect(TestPageModel::findByIds([]))->toBe([]);
   });
 
-  it('returns every matching post, not only the first page', function (Closure $find): void {
+});
+
+describe('bounded finders', function (): void {
+  it('returns at most 100 posts unless the caller asks for more', function (Closure $find): void {
     $find();
 
-    expect(RecordingPageModel::$lastArgs['posts_per_page'] ?? null)->toBe(-1);
+    expect(RecordingPageModel::$lastArgs['posts_per_page'] ?? null)->toBe(100);
   })->with([
     'findByStatus' => [fn () => RecordingPageModel::findByStatus('publish')],
     'findByDateRange' => [fn () => RecordingPageModel::findByDateRange('2026-01-01', '2026-12-31')],
     'search' => [fn () => RecordingPageModel::search('fern')],
+    'findByAuthor' => [fn () => RecordingPageModel::findByAuthor(5)],
   ]);
 
-  it('lets a search caller limit the results', function (): void {
-    RecordingPageModel::search('fern', ['posts_per_page' => 5]);
+  it('takes its default limit from the model', function (): void {
+    SmallPageModel::findByStatus('publish');
 
-    expect(RecordingPageModel::$lastArgs['posts_per_page'])->toBe(5);
+    expect(SmallPageModel::$lastArgs['posts_per_page'])->toBe(3);
+  });
+
+  it('accepts WP_Query arguments that override its own', function (Closure $find): void {
+    $find(['posts_per_page' => -1, 'orderby' => 'title']);
+
+    expect(RecordingPageModel::$lastArgs['posts_per_page'])->toBe(-1)
+      ->and(RecordingPageModel::$lastArgs['orderby'])->toBe('title');
+  })->with([
+    'findByIds' => [fn (array $args) => RecordingPageModel::findByIds([1, 2], $args)],
+    'latest' => [fn (array $args) => RecordingPageModel::latest(10, $args)],
+    'findByAuthor' => [fn (array $args) => RecordingPageModel::findByAuthor(5, null, $args)],
+    'findByDateRange' => [fn (array $args) => RecordingPageModel::findByDateRange('2026-01-01', '2026-12-31', $args)],
+    'search' => [fn (array $args) => RecordingPageModel::search('fern', $args)],
+    'findByStatus' => [fn (array $args) => RecordingPageModel::findByStatus('draft', $args)],
+  ]);
+
+  it('keeps a limit the caller passes to findByAuthor', function (): void {
+    RecordingPageModel::findByAuthor(5, 7);
+
+    expect(RecordingPageModel::$lastArgs['posts_per_page'])->toBe(7)
+      ->and(RecordingPageModel::$lastArgs['author'])->toBe(5);
+  });
+
+  it('does not count the matching rows nor put sticky posts first', function (Closure $find): void {
+    $find();
+
+    expect(RecordingPageModel::$lastArgs)->toMatchArray([
+      'no_found_rows' => true,
+      'ignore_sticky_posts' => true,
+    ]);
+  })->with([
+    'findByIds' => [fn () => RecordingPageModel::findByIds([1, 2])],
+    'latest' => [fn () => RecordingPageModel::latest()],
+    'findByAuthor' => [fn () => RecordingPageModel::findByAuthor(5)],
+    'findByDateRange' => [fn () => RecordingPageModel::findByDateRange('2026-01-01', '2026-12-31')],
+    'search' => [fn () => RecordingPageModel::search('fern')],
+    'findByStatus' => [fn () => RecordingPageModel::findByStatus('draft')],
+  ]);
+
+  it('returns the posts the query fetched without running it a second time', function (): void {
+    WP_Query::$mockPosts = [new WP_Post(['ID' => 1]), new WP_Post(['ID' => 2])];
+    CountingQuery::$runs = 0;
+
+    $posts = CountingPageModel::latest(2);
+
+    expect($posts)->toHaveCount(2)
+      ->and(CountingQuery::$runs)->toBe(0);
+  });
+
+  it('asks findByIds for as many posts as ids, in their order', function (): void {
+    RecordingPageModel::findByIds([4, 9, 2]);
+
+    expect(RecordingPageModel::$lastArgs)->toMatchArray([
+      'post__in' => [4, 9, 2],
+      'posts_per_page' => 3,
+      'orderby' => 'post__in',
+    ]);
+  });
+});
+
+describe('preloading', function (): void {
+  it('does not load the terms of the posts a finder returns unless asked', function (): void {
+    RecordingPageModel::latest(5);
+
+    expect(RecordingPageModel::$lastQuery?->query_vars['update_post_term_cache'] ?? null)->toBeFalse();
+  });
+
+  it('loads the thumbnails, terms and authors of a list in a fixed number of calls, whatever its length', function (int $count): void {
+    WP_Query::$mockPosts = array_map(fn (int $id): WP_Post => new WP_Post(['ID' => $id, 'post_author' => '1']), range(1, $count));
+    Functions\expect('update_post_thumbnail_cache')->once()->with(Mockery::type(WP_Query::class));
+    Functions\expect('update_post_author_caches')->once()->with(WP_Query::$mockPosts);
+
+    foreach (['get_the_terms', 'wp_get_object_terms', 'get_post_thumbnail_id', 'get_post', 'get_userdata'] as $perPost) {
+      Functions\expect($perPost)->never();
+    }
+
+    $posts = RecordingPageModel::latest($count, ['prime' => ['thumbnails', 'terms', 'authors']]);
+
+    expect($posts)->toHaveCount($count)
+      ->and(RecordingPageModel::$lastQuery?->query_vars)->toMatchArray(['update_post_term_cache' => true, 'no_found_rows' => true])
+      ->and(RecordingPageModel::$lastQuery?->query_vars)->not->toHaveKey('prime');
+  })->with([1, 12, 40]);
+
+  it('preloads for a query built with query() too, for a paginated list', function (): void {
+    WP_Query::$mockPosts = [new WP_Post(['ID' => 1])];
+    Functions\expect('update_post_thumbnail_cache')->once();
+
+    $query = TestPageModel::query(['paged' => 2, 'posts_per_page' => 12, 'prime' => ['thumbnails']]);
+
+    expect($query->query_vars)->toBe(['paged' => 2, 'posts_per_page' => 12, 'post_type' => 'page']);
+  });
+
+  it('preloads nothing for a list of IDs', function (): void {
+    WP_Query::$mockPosts = [1, 2];
+    Functions\expect('update_post_thumbnail_cache')->never();
+    Functions\expect('update_post_author_caches')->never();
+
+    expect(TestPageModel::latest(2, ['fields' => 'ids', 'prime' => ['thumbnails', 'authors']]))->toBe([1, 2]);
+  });
+
+  it('refuses a preload it does not know', function (): void {
+    expect(fn () => TestPageModel::latest(5, ['prime' => ['images']]))
+      ->toThrow(InvalidArgumentException::class, 'Unknown prime "images": use thumbnails, terms or authors.');
+  });
+});
+
+describe('ids', function (): void {
+  it('returns the IDs of the matching posts, bounded and without a count query', function (): void {
+    WP_Query::$mockPosts = [4, 9];
+
+    expect(RecordingPageModel::ids(['author' => 5]))->toBe([4, 9])
+      ->and(RecordingPageModel::$lastArgs)->toMatchArray([
+        'author' => 5,
+        'fields' => 'ids',
+        'posts_per_page' => 100,
+        'no_found_rows' => true,
+      ]);
+  });
+
+  it('lets the caller raise the limit', function (): void {
+    RecordingPageModel::ids(['posts_per_page' => -1]);
+
+    expect(RecordingPageModel::$lastArgs['posts_per_page'])->toBe(-1);
   });
 });
